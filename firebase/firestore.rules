@@ -139,7 +139,7 @@ service cloud.firestore {
       return signedIn()
         && request.auth.token.get('email_verified', false) == true
         && request.auth.token.get('email', '') is string
-        && request.auth.token.get('email', '').lower() == 'priyabrata.care@gmail.com'
+        && request.auth.token.get('email', '').lower() == 'priyabratapatra2007@gmail.com'
         && request.auth.token.get('owner', false) == true;
     }
 

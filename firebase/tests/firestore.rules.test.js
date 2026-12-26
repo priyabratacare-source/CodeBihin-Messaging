@@ -97,12 +97,12 @@ test("Users can only read own support tickets and cannot alter status", async ()
 
 test("Verified owner with custom claim can read adminLogs & tickets; spoofed owner without claim fails", async () => {
   const realOwner = testEnv.authenticatedContext("ownerUid", {
-    email: "priyabrata.care@gmail.com",
+    email: "priyabratapatra2007@gmail.com",
     email_verified: true,
     owner: true,
   }).firestore();
   const fakeOwner = testEnv.authenticatedContext("fakeUid", {
-    email: "priyabrata.care@gmail.com",
+    email: "priyabratapatra2007@gmail.com",
     email_verified: true,
   }).firestore();
   await assertSucceeds(getDoc(doc(realOwner, "adminLogs", "l1")));

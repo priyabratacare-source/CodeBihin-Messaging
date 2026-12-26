@@ -2,7 +2,7 @@
  * TRUSTED LOCAL PROVISIONING SCRIPT — DO NOT COMMIT SERVICE ACCOUNT KEYS!
  *
  * Grants the server-issued custom claim { owner: true } ONLY to the verified
- * authorized owner Google account: priyabrata.care@gmail.com
+ * authorized owner Google account: priyabratapatra2007@gmail.com
  *
  * Usage:
  *   GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json \
@@ -12,7 +12,7 @@ const { initializeApp, applicationDefault } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
-const OWNER_EMAIL = "priyabrata.care@gmail.com";
+const OWNER_EMAIL = "priyabratapatra2007@gmail.com";
 
 async function main() {
   if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {

@@ -10,7 +10,7 @@
 | Firestore Rules independent security audit | **PASSED (Score 4/5)** | Initial audit returned Score 2; all 6 findings fixed; re-audit scored **4/5** (zero critical/major issues) |
 
 ## Live End-to-End Integration Test Matrix (Tests A–T)
-> **Status:** Code implemented; **live execution against `codebihin-messaging` requires switching Google Cloud/Firebase access to `priyabrata.care@gmail.com`**, enabling Blaze + KMS + `PHONE_HMAC_SECRET`, adding SHA-1 + Web Client ID, deploying Functions & Rules, and running the owner claim script. Do NOT treat these as passed until executed on live Firebase/devices.
+> **Status:** Code implemented; **live execution against `codebihin-messaging` requires granting `priyabratapatra2007@gmail.com` IAM access to `codebihin-messaging` (or confirming an alternative project ID)**, enabling Blaze + KMS + `PHONE_HMAC_SECRET`, adding SHA-1 + Web Client ID, deploying Functions & Rules, and running the owner claim script. Do NOT treat these as passed until executed on live Firebase/devices.
 
 | Test | Scenario | Expected Result | Live Status |
 |---|---|---|---|

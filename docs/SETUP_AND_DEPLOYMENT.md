@@ -2,7 +2,7 @@
 
 > **Existing Firebase Project:** `codebihin-messaging` (Project `#849465329627`)  
 > **Firestore Database:** `nam5`  
-> **Authorized Owner Account:** `priyabrata.care@gmail.com`  
+> **Authorized Owner Account:** `priyabratapatra2007@gmail.com`  
 > **Android Package:** `in.codebihin.messaging`  
 > **Owner Portal Domain:** `owner.messaging.codebihin.in`
 
@@ -10,7 +10,7 @@
 
 ## 1. Prerequisites & Missing Configuration Identified During Audit
 1. **Google Cloud Account Switch (Required for live deployment):**  
-   The connected session account during generation did not have IAM access to `codebihin-messaging`. Deploy commands must be run signed in as **`priyabrata.care@gmail.com`**.
+   The connected session account during generation did not have IAM access to `codebihin-messaging`. Deploy commands must be run signed in as **`priyabratapatra2007@gmail.com`**.
 2. **Firebase Console — SHA-1 & Google Sign-In OAuth (`app/google-services.json`):**  
    The existing `app/google-services.json` has `"oauth_client": []` and `"other_platform_oauth_client": []`. To enable Android Credential Manager Google Sign-In:
    - Open Firebase Console → **Project Settings → General → Your apps → Android (`in.codebihin.messaging`)**.
@@ -29,7 +29,7 @@
 ---
 
 ## 2. Google Cloud KMS Key Ring & Rotation Setup
-Run under `priyabrata.care@gmail.com`:
+Run under `priyabratapatra2007@gmail.com`:
 ```bash
 gcloud services enable cloudkms.googleapis.com secretmanager.googleapis.com cloudfunctions.googleapis.com --project=codebihin-messaging --quiet
 
@@ -72,7 +72,7 @@ npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes,fun
 ---
 
 ## 4. Provision the Owner Custom Claim (`owner: true`)
-Sign in once on `owner.messaging.codebihin.in` (or Firebase Auth) with `priyabrata.care@gmail.com` so the Auth user exists. Then run locally (never commit the service account JSON!):
+Sign in once on `owner.messaging.codebihin.in` (or Firebase Auth) with `priyabratapatra2007@gmail.com` so the Auth user exists. Then run locally (never commit the service account JSON!):
 ```bash
 GOOGLE_APPLICATION_CREDENTIALS=/secure/local/codebihin-sa.json \
   node functions/scripts/set-owner-claim.js

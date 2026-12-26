@@ -4,7 +4,7 @@ const { defineSecret, defineString } = require("firebase-functions/params");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 
-const OWNER_EMAIL = "priyabrata.care@gmail.com";
+const OWNER_EMAIL = "priyabratapatra2007@gmail.com";
 const PHONE_HMAC_SECRET = defineSecret("PHONE_HMAC_SECRET");
 const KMS_KEY_RESOURCE = defineString("KMS_KEY_RESOURCE", {
   default: "",
