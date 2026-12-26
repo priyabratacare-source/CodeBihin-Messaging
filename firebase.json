@@ -4,7 +4,7 @@
     "runtime": "nodejs20"
   },
   "firestore": {
-    "database": "nam5",
+    "database": "(default)",
     "rules": "firebase/firestore.rules",
     "indexes": "firebase/firestore.indexes.json"
   },
