@@ -48,6 +48,7 @@ beforeEach(async () => {
     await setDoc(doc(db, "supportTickets", "t1"), { uid: "userA", status: "OPEN", subject: "Help" });
     await setDoc(doc(db, "adminLogs", "l1"), { action: "OWNER_LOGIN" });
     await setDoc(doc(db, "systemSettings", "global"), { requireApproval: true });
+    await setDoc(doc(db, "admins", "ownerUid"), { uid: "ownerUid", email: "priyabratapatra2007@gmail.com", active: true, role: "owner" });
   });
 });
 

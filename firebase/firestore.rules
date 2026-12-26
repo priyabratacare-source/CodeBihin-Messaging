@@ -6,119 +6,148 @@ service cloud.firestore {
     // Assumed Data Model
     // ===============================================================
     //
-    // Firebase Project: codebihin-messaging | Firestore Database: nam5
+    // Firebase Project: codebihin-messaging | Firestore Database: (default)
     //
     // Security Posture:
     //   - Default deny at root.
-    //   - Zero reliance on legacy /admins/{uid} collection for authorization;
-    //     ALL owner access strictly requires verified owner email + server-issued
-    //     { owner: true } custom claim via isOwner().
-    //   - All privileged writes, KMS envelope encryption, phone uniqueness
-    //     indexing, account approvals/blocks, contact restrictions, support
-    //     ticket workflows, and audit logging execute EXCLUSIVELY through
-    //     trusted Cloud Functions (Admin SDK).
-    //   - All legacy /chats and /channels paths are strictly read-only for
-    //     clients to eliminate block bypasses, spoofing, and permission gaps.
+    //   - Strict multi-factor owner authorization via isOwner():
+    //       1. Authenticated session (request.auth != null)
+    //       2. Verified email (request.auth.token.email_verified == true)
+    //       3. Exact owner email ('priyabratapatra2007@gmail.com', case-insensitive)
+    //       4. Server-issued custom claim (request.auth.token.owner == true)
+    //       5. Active Firestore admin record (/admins/{uid}.active == true)
+    //       6. Explicit owner role (/admins/{uid}.role == 'owner')
+    //     Missing ANY one of these conditions denies owner access.
+    //   - Designed for 100% FREE Firebase Spark tier owner administration
+    //     (no paid Cloud Functions required for owner control panel actions).
+    //     Every writable path enforces strict Validator Function Pattern checks,
+    //     allowed-key allowlists, type checks, enum checks, string/map/list size
+    //     bounds, and immutable field protection.
+    //   - All non-owners remain strictly locked down; NO client message creation,
+    //     NO self role/status escalation, NO PII exposure, and immutable audit logs.
+    //   - All legacy /chats and /channels paths are strictly read-only.
     //
     // --- Core CodeBihin Collections ---
     //
     // Collection: users/{uid}
     //   Fields (PII — private to self and owner ONLY):
-    //     - uid: string (immutable, backend-managed)
-    //     - displayName: string (trimmed >= 2 chars, total <= 80 chars, self-updatable)
-    //     - email: string (immutable, backend-managed)
-    //     - emailVerified: bool (immutable, backend-managed)
-    //     - phoneE164Masked: string (immutable, backend-managed)
-    //     - phoneHash: string (immutable, HMAC-SHA256, backend-managed)
-    //     - phonePacket: string (immutable, prefix bucket, backend-managed)
-    //     - phoneVerified: bool (immutable, backend-managed)
-    //     - phoneOtpRequested: bool (immutable, backend-managed)
-    //     - accountStatus: string enum ['PENDING_APPROVAL','APPROVED','REJECTED','SUSPENDED','BLOCKED'] (immutable, backend-managed)
-    //     - previousAccountStatus: string (immutable, backend-managed)
-    //     - blockReason / suspendReason / rejectionReason: string (immutable, backend-managed)
-    //     - tokensInvalidBeforeMs: int (immutable, backend-managed)
-    //     - fcmTokens: list (immutable, backend-managed via deviceTokens callable)
-    //     - drivePhotoFileId: string (immutable, backend-managed)
+    //     - uid, email, emailVerified, phone, phoneE164Masked, phoneHash,
+    //       phonePacket, phoneVerified, phoneOtpRequested, drivePhotoFileId,
+    //       fcmTokens, bio, createdAt: immutable to clients
+    //     - displayName: string (trimmed >= 2, <= 80; owner-updatable)
+    //     - accountStatus: enum ['PENDING_APPROVAL','APPROVED','REJECTED','SUSPENDED','BLOCKED'] (owner-updatable)
+    //     - previousAccountStatus: enum|null (owner-updatable)
+    //     - blockReason, suspendReason, rejectionReason: string|null <= 500 (owner-updatable)
+    //     - disabled, forceLogout, accountDeleted: bool (owner-updatable)
+    //     - tokensInvalidBeforeMs: int >= 0 (owner-updatable)
+    //     - approvedByUid, rejectedByUid, blockedByUid, unblockedByUid, suspendedByUid: auth.uid (owner-updatable)
+    //     - blockedByEmail: string <= 254 matching owner email (owner-updatable)
+    //     - approvedAt, rejectedAt, blockedAt, unblockedAt, suspendedAt, forceLogoutAt, deletedAt: timestamp|null (owner-updatable)
     //     - notificationPreferences: map { messages?: bool, support?: bool, accountStatus?: bool } (self-updatable)
-    //     - online: bool (self-updatable)
-    //     - lastSeenMs: int (0..request.time.toMillis()+60000, self-updatable)
-    //     - lastSeen: timestamp (recent/server timestamp, self-updatable)
-    //     - createdAt: timestamp (immutable, backend-managed)
-    //     - updatedAt: timestamp (recent/server timestamp, self-updatable)
-    //     - legacy fields: disabled, forceLogout, forceLogoutAt, accountDeleted, deletedAt, phone, bio (immutable for clients)
-    //   Access: read by self or owner; create/delete denied; self-update restricted
-    //           to 6 non-privileged fields when not BLOCKED/SUSPENDED/REJECTED/disabled/accountDeleted.
+    //     - updatedAt: recent/server timestamp (self- or owner-updatable)
+    //   Access: read by self or owner; create denied;
+    //           update by owner (validated owner fields) or non-blocked self
+    //           (STRICTLY notificationPreferences and updatedAt only);
+    //           delete by owner only.
     //
     // Collection: publicProfiles/{uid}
     //   Fields (NO PII — no email, no phone):
-    //     - uid, displayName, drivePhotoFileId, accountStatus, createdAt, updatedAt
+    //     - uid (immutable, == doc id), displayName? (1..80), drivePhotoFileId? (<= 200 | null),
+    //       accountStatus (enum), createdAt? (immutable timestamp), updatedAt? (recent/server timestamp)
     //   Access: read by owner, self, or approved user (ONLY where accountStatus == 'APPROVED');
-    //           write denied (Admin SDK only).
+    //           create/update/delete by owner only (validated).
     //
     // Collection: phoneIndex/{phoneHash}
-    //   Access: read, write denied (Admin SDK only).
+    //   Access: read/delete by owner only (cleanup on user deletion); create/update denied.
     //
     // Collection: phonePackets/{packet} & /entries/{phoneHash} (& any nested subcollection)
-    //   Access: read, write denied (Admin SDK only).
+    //   Access: read/delete by owner only on packet & entries (cleanup); create/update denied;
+    //           all other nested subcollections denied.
     //
     // Collection: registrationRequests/{uid}
-    //   Access: read by self or owner; write denied (Admin SDK only).
+    //   Access: read by self or owner; create denied;
+    //           update/delete by owner only (validated review fields).
     //
     // Collection: conversations/{conversationId} & /messages/{messageId}
-    //   Fields: conversationId, participants (list of 2 UIDs), participantInfo (map),
-    //           type, hasMessages, lastMessageCipher (KMS envelope), lastSenderUid,
-    //           lastMessageAt, lastMessageAtMs, createdAt, updatedAt
-    //   Messages: messageId, conversationId, senderUid, recipientUid, status, readBy,
-    //             deliveredAt, readAt, createdAt, createdAtMs, encryption (KMS envelope)
-    //   Access: read by owner or approved participant; write denied (Admin SDK only).
+    //   Access: read by owner or approved participant;
+    //           create denied (NO client message creation);
+    //           update/delete by owner only (validated moderation fields);
+    //           immutable conversation/message identifiers and encrypted payload fields.
     //
     // Collection: userBlocks/{blockId} (doc ID: blockerUid_blockedUid)
-    //   Access: read by owner or blocker only (NEVER expose to blocked user or others);
-    //           write denied (Admin SDK only).
+    //   Access: read by owner or blocker only (NEVER expose to blocked user); write denied.
     //
     // Collection: adminAccountBlocks/{uid} & /history/{entryId}
-    //   Access: read by owner only; write denied (Admin SDK only).
+    //   Access: read/create/update by owner only (validated); delete denied.
+    //           history is strictly append-only (create by owner with parent existsAfter;
+    //           update/delete denied).
     //
     // Collection: adminContactRestrictions/{pairId} & /history/{entryId}
-    //   Access: read by owner only; write denied (Admin SDK only).
+    //   Access: read/create/update by owner only (validated); delete denied.
+    //           history is strictly append-only (create by owner with parent existsAfter;
+    //           update/delete denied).
     //
     // Collection: supportTickets/{ticketId} & /replies/{replyId}
-    //   Access: read by owner or ticket owner (uid == auth.uid); write denied (Admin SDK only).
+    //   Access: read by owner or ticket owner (uid == auth.uid);
+    //           ticket create/delete denied; ticket update by owner only (status, updatedAt);
+    //           reply create by owner only (existing parent ticket, senderRole == 'OWNER',
+    //           senderUid == auth.uid, non-empty message <= 4000 chars);
+    //           reply update/delete denied.
     //
     // Collection: systemSettings/{docId}
     //   Access: read by owner, or signed-in users for docId == 'global' only;
-    //           write denied (Admin SDK only).
+    //           create/update by owner only for docId == 'global' (validated);
+    //           delete denied.
     //
     // Collection: adminLogs/{logId}
-    //   Access: read by owner only; write denied (immutable, Admin SDK only).
+    //   Fields: actorUid (== auth.uid), actorEmail? (<= 254), action (1..100),
+    //           targetUid? (<= 128 | null), reason? (<= 500), ipAddress? (<= 64),
+    //           userAgent? (<= 300), metadata? (map <= 20 keys), createdAt (recent/server timestamp)
+    //   Access: IMMUTABLE append-only audit trail — read/create by owner only;
+    //           update/delete strictly denied.
+    //
+    // Collection: notifications/{notificationId}
+    //   Fields: title (2..120), body (2..1000), targetType enum ['ALL','USER'],
+    //           targetUid? (non-empty <= 128 when USER; absent/null/empty when ALL),
+    //           targetLabel? (<= 120 | null), mode enum ['INSTANT','SCHEDULED','AUTO'],
+    //           autoTrigger? (<= 80 | null), status enum ['SENT','SCHEDULED','ACTIVE','PAUSED','DRAFT'],
+    //           scheduledFor? (timestamp | null), sentAt? (timestamp | null),
+    //           priority enum ['normal','high'], createdByUid (immutable, == auth.uid on create),
+    //           createdAt (immutable recent/server timestamp on create), updatedAt? (recent/server timestamp)
+    //   Access: read by owner, or approved user ONLY where status == 'SENT' AND
+    //           (targetType == 'ALL' OR targetUid == auth.uid);
+    //           create/update/delete by owner only (validated).
     //
     // Collection: deviceTokens/{uid}
-    //   Access: read by self or owner; write denied (Admin SDK only).
+    //   Access: read by self or owner; create/update denied; delete by owner only.
     //
     // Collection: driveConnections/{uid}
-    //   Access: read by self or owner; write denied (metadata only, no OAuth tokens; Admin SDK only).
+    //   Access: read by self or owner; create/update denied; delete by owner only.
     //
     // Collection: backupRecords/{recordId}
-    //   Access: read by owner or record owner (uid == auth.uid); write denied (Admin SDK only).
+    //   Access: read by owner or record owner (uid == auth.uid); write denied (no backup spoofing).
     //
-    // --- Legacy Collections (Locked Down for Safe Read-Only Compatibility) ---
+    // --- Legacy Collections ---
     //
     // Collection: admins/{uid}
-    //   Access: read by self or owner; write denied (NOT used for authorization).
+    //   Fields: active (bool), role (string, 'owner' for owner access)
+    //   Access: read by self or owner; write strictly denied (server/console managed only).
     //
     // Collection: chats/{chatId} & /messages/{messageId}
-    //   Access: read by owner or approved member; write denied (all messaging uses
-    //           KMS-encrypted /conversations via Cloud Functions).
+    //   Access: read by owner or approved member; write denied.
     //
     // Collection: channels/{channelId} & /posts/{postId}
     //   Access: read by owner or approved user (public channel or member); write denied.
     //
     // Collection: announcements/{id}
-    //   Fields: title (1..140), body (1..4000), createdBy (immutable), createdAt (immutable), updatedAt?
+    //   Fields: title (trimmed >= 1, <= 140), body (trimmed >= 1, <= 4000),
+    //           createdBy (immutable, == auth.uid on create),
+    //           createdAt (immutable, recent/server timestamp on create),
+    //           updatedAt? (recent/server timestamp when set/updated)
     //   Access: read by approved users or owner; create/update/delete by owner only.
     //
     // Collection: auditLogs/{id}
-    //   Access: read by owner only; write denied (immutable, Admin SDK only).
+    //   Access: read by owner only; write denied (immutable legacy logs).
     //
     // ===============================================================
 
@@ -134,18 +163,18 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == uid;
     }
 
-    // Strict owner authorization: requires verified owner email + server-issued custom claim.
+    // Strict owner authorization: requires verified email, exact owner email,
+    // server-issued { owner: true } custom claim, AND active admins/{uid} doc with role == 'owner'.
+    // Uses 1 exists() + 1 get() (cached per request by Firestore Rules).
     function isOwner() {
       return signedIn()
         && request.auth.token.get('email_verified', false) == true
         && request.auth.token.get('email', '') is string
         && request.auth.token.get('email', '').lower() == 'priyabratapatra2007@gmail.com'
-        && request.auth.token.get('owner', false) == true;
-    }
-
-    // Strict admin alias: no secondary Firestore admins/{uid} lookups anywhere.
-    function isAdmin() {
-      return isOwner();
+        && request.auth.token.get('owner', false) == true
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'owner';
     }
 
     function isApprovedUserData(data) {
@@ -158,39 +187,6 @@ service cloud.firestore {
       return signedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && isApprovedUserData(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
-    }
-
-    function sortedPairId(uidA, uidB) {
-      return uidA < uidB ? (uidA + '_' + uidB) : (uidB + '_' + uidA);
-    }
-
-    function blockDocId(blockerUid, blockedUid) {
-      return blockerUid + '_' + blockedUid;
-    }
-
-    function isOwnerRestricted(uidA, uidB) {
-      let pairId = sortedPairId(uidA, uidB);
-      return uidA is string
-        && uidA.size() > 0
-        && uidB is string
-        && uidB.size() > 0
-        && exists(/databases/$(database)/documents/adminContactRestrictions/$(pairId))
-        && get(/databases/$(database)/documents/adminContactRestrictions/$(pairId)).data.get('active', false) == true;
-    }
-
-    function isUserBlocked(blockerUid, blockedUid) {
-      let id = blockDocId(blockerUid, blockedUid);
-      return blockerUid is string
-        && blockerUid.size() > 0
-        && blockedUid is string
-        && blockedUid.size() > 0
-        && exists(/databases/$(database)/documents/userBlocks/$(id))
-        && get(/databases/$(database)/documents/userBlocks/$(id)).data.get('active', false) == true;
-    }
-
-    // True if mutual owner contact restriction is active OR uidB has blocked uidA.
-    function isBlockedOrRestricted(uidA, uidB) {
-      return isOwnerRestricted(uidA, uidB) || isUserBlocked(uidB, uidA);
     }
 
     function isConversationParticipant(convId) {
@@ -252,6 +248,28 @@ service cloud.firestore {
         && ts <= request.time + duration.value(5, 'm');
     }
 
+    function isValidAccountStatus(status) {
+      return status is string
+        && status in ['PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BLOCKED'];
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNullableRecentTimestamp(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isValidRecentOrServerTimestamp(data[field]);
+    }
+
     function isValidNotificationPreferences(prefs) {
       return prefs is map
         && prefs.keys().hasOnly(['messages', 'support', 'accountStatus'])
@@ -264,41 +282,13 @@ service cloud.firestore {
     // Domain Validators (Used in BOTH create and update where writable)
     // ===============================================================
 
-    // /users/{uid}: self-update restricted strictly to 6 non-privileged fields.
+    // /users/{uid}: non-owner self-update STRICTLY limited to notificationPreferences and updatedAt.
     function isValidUserSelfUpdate(data, existing) {
-      let allowed = [
-        'displayName',
-        'notificationPreferences',
-        'online',
-        'lastSeenMs',
-        'lastSeen',
-        'updatedAt'
-      ];
       let affected = data.diff(existing).affectedKeys();
-      return affected.hasOnly(allowed)
-        && (!affected.hasAny(['displayName']) || (
-          'displayName' in data
-          && data.displayName is string
-          && data.displayName.trim().size() >= 2
-          && data.displayName.size() <= 80
-        ))
+      return affected.hasOnly(['notificationPreferences', 'updatedAt'])
         && (!affected.hasAny(['notificationPreferences']) || (
           'notificationPreferences' in data
           && isValidNotificationPreferences(data.notificationPreferences)
-        ))
-        && (!affected.hasAny(['online']) || (
-          'online' in data
-          && data.online is bool
-        ))
-        && (!affected.hasAny(['lastSeenMs']) || (
-          'lastSeenMs' in data
-          && data.lastSeenMs is int
-          && data.lastSeenMs >= 0
-          && data.lastSeenMs <= request.time.toMillis() + 60000
-        ))
-        && (!affected.hasAny(['lastSeen']) || (
-          'lastSeen' in data
-          && isValidRecentOrServerTimestamp(data.lastSeen)
         ))
         && (!affected.hasAny(['updatedAt']) || (
           'updatedAt' in data
@@ -306,7 +296,475 @@ service cloud.firestore {
         ));
     }
 
-    // /announcements/{id} validator (owner-write only).
+    // /users/{uid}: owner update restricted strictly to moderation/lifecycle fields.
+    // Cannot modify identity, auth, email, phone hashes, FCM tokens, or grant owner claims.
+    function isValidUserOwnerUpdate(data, existing) {
+      let allowed = [
+        'accountStatus',
+        'previousAccountStatus',
+        'blockReason',
+        'suspendReason',
+        'rejectionReason',
+        'displayName',
+        'disabled',
+        'forceLogout',
+        'accountDeleted',
+        'tokensInvalidBeforeMs',
+        'approvedByUid',
+        'rejectedByUid',
+        'blockedByUid',
+        'blockedByEmail',
+        'unblockedByUid',
+        'suspendedByUid',
+        'approvedAt',
+        'rejectedAt',
+        'blockedAt',
+        'unblockedAt',
+        'suspendedAt',
+        'forceLogoutAt',
+        'deletedAt',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(allowed)
+        && (!affected.hasAny(['accountStatus']) || (
+          'accountStatus' in data && isValidAccountStatus(data.accountStatus)
+        ))
+        && (!affected.hasAny(['previousAccountStatus']) || (
+          'previousAccountStatus' in data
+          && (data.previousAccountStatus == null || isValidAccountStatus(data.previousAccountStatus))
+        ))
+        && (!affected.hasAny(['blockReason']) || isValidOptionalNullableString(data, 'blockReason', 500))
+        && (!affected.hasAny(['suspendReason']) || isValidOptionalNullableString(data, 'suspendReason', 500))
+        && (!affected.hasAny(['rejectionReason']) || isValidOptionalNullableString(data, 'rejectionReason', 500))
+        && (!affected.hasAny(['displayName']) || (
+          'displayName' in data
+          && data.displayName is string
+          && data.displayName.trim().size() >= 2
+          && data.displayName.size() <= 80
+        ))
+        && (!affected.hasAny(['disabled']) || ('disabled' in data && data.disabled is bool))
+        && (!affected.hasAny(['forceLogout']) || ('forceLogout' in data && data.forceLogout is bool))
+        && (!affected.hasAny(['accountDeleted']) || ('accountDeleted' in data && data.accountDeleted is bool))
+        && (!affected.hasAny(['tokensInvalidBeforeMs']) || (
+          'tokensInvalidBeforeMs' in data
+          && data.tokensInvalidBeforeMs is int
+          && data.tokensInvalidBeforeMs >= 0
+          && data.tokensInvalidBeforeMs <= request.time.toMillis() + 60000
+        ))
+        && (!affected.hasAny(['approvedByUid']) || ('approvedByUid' in data && data.approvedByUid == request.auth.uid))
+        && (!affected.hasAny(['rejectedByUid']) || ('rejectedByUid' in data && data.rejectedByUid == request.auth.uid))
+        && (!affected.hasAny(['blockedByUid']) || ('blockedByUid' in data && data.blockedByUid == request.auth.uid))
+        && (!affected.hasAny(['unblockedByUid']) || ('unblockedByUid' in data && data.unblockedByUid == request.auth.uid))
+        && (!affected.hasAny(['suspendedByUid']) || ('suspendedByUid' in data && data.suspendedByUid == request.auth.uid))
+        && (!affected.hasAny(['blockedByEmail']) || (
+          'blockedByEmail' in data
+          && data.blockedByEmail is string
+          && data.blockedByEmail.size() <= 254
+          && data.blockedByEmail.lower() == request.auth.token.get('email', '').lower()
+        ))
+        && (!affected.hasAny(['approvedAt']) || isValidOptionalNullableRecentTimestamp(data, 'approvedAt'))
+        && (!affected.hasAny(['rejectedAt']) || isValidOptionalNullableRecentTimestamp(data, 'rejectedAt'))
+        && (!affected.hasAny(['blockedAt']) || isValidOptionalNullableRecentTimestamp(data, 'blockedAt'))
+        && (!affected.hasAny(['unblockedAt']) || isValidOptionalNullableRecentTimestamp(data, 'unblockedAt'))
+        && (!affected.hasAny(['suspendedAt']) || isValidOptionalNullableRecentTimestamp(data, 'suspendedAt'))
+        && (!affected.hasAny(['forceLogoutAt']) || isValidOptionalNullableRecentTimestamp(data, 'forceLogoutAt'))
+        && (!affected.hasAny(['deletedAt']) || isValidOptionalNullableRecentTimestamp(data, 'deletedAt'))
+        && (!affected.hasAny(['updatedAt']) || (
+          'updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)
+        ));
+    }
+
+    // /publicProfiles/{uid}: strictly non-PII fields only.
+    function isValidPublicProfile(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid',
+          'displayName',
+          'drivePhotoFileId',
+          'accountStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(['uid', 'accountStatus'])
+        && data.uid is string
+        && data.uid == uid
+        && (!('displayName' in data) || (
+          data.displayName is string
+          && data.displayName.size() >= 1
+          && data.displayName.size() <= 80
+        ))
+        && isValidOptionalNullableString(data, 'drivePhotoFileId', 200)
+        && isValidAccountStatus(data.accountStatus)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
+    }
+
+    // /registrationRequests/{uid}: owner review fields only.
+    function isValidRegistrationRequestUpdate(data, existing) {
+      let allowed = [
+        'status',
+        'reason',
+        'reviewedByUid',
+        'reviewedByEmail',
+        'reviewedAt',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(allowed)
+        && (!affected.hasAny(['status']) || ('status' in data && isValidAccountStatus(data.status)))
+        && (!affected.hasAny(['reason']) || isValidOptionalNullableString(data, 'reason', 500))
+        && (!affected.hasAny(['reviewedByUid']) || ('reviewedByUid' in data && data.reviewedByUid == request.auth.uid))
+        && (!affected.hasAny(['reviewedByEmail']) || (
+          'reviewedByEmail' in data
+          && data.reviewedByEmail is string
+          && data.reviewedByEmail.size() <= 254
+          && data.reviewedByEmail.lower() == request.auth.token.get('email', '').lower()
+        ))
+        && (!affected.hasAny(['reviewedAt']) || ('reviewedAt' in data && isValidRecentOrServerTimestamp(data.reviewedAt)))
+        && (!affected.hasAny(['updatedAt']) || ('updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)));
+    }
+
+    // /adminAccountBlocks/{uid}
+    function isValidAdminAccountBlock(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid',
+          'userEmail',
+          'displayName',
+          'active',
+          'action',
+          'reason',
+          'unblockReason',
+          'previousStatus',
+          'restoredStatus',
+          'adminUid',
+          'adminEmail',
+          'blockedAt',
+          'unblockedAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(['uid', 'active', 'action'])
+        && data.uid is string
+        && data.uid == uid
+        && data.active is bool
+        && data.action is string
+        && data.action in ['BLOCK', 'UNBLOCK', 'SUSPEND', 'UNSUSPEND']
+        && isValidOptionalString(data, 'userEmail', 254)
+        && isValidOptionalString(data, 'displayName', 80)
+        && isValidOptionalNullableString(data, 'reason', 500)
+        && isValidOptionalNullableString(data, 'unblockReason', 500)
+        && isValidOptionalNullableString(data, 'previousStatus', 40)
+        && isValidOptionalNullableString(data, 'restoredStatus', 40)
+        && (!('adminUid' in data) || data.adminUid == request.auth.uid)
+        && (!('adminEmail' in data) || (
+          data.adminEmail is string
+          && data.adminEmail.size() <= 254
+          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
+        ))
+        && (!('blockedAt' in data) || data.blockedAt == null || data.blockedAt is timestamp)
+        && (!('unblockedAt' in data) || data.unblockedAt == null || data.unblockedAt is timestamp)
+        && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
+    }
+
+    // /adminAccountBlocks/{uid}/history/{entryId} (append-only)
+    function isValidAdminBlockHistory(data) {
+      return hasOnlyAllowedFields([
+          'action',
+          'reason',
+          'previousStatus',
+          'restoredStatus',
+          'adminUid',
+          'adminEmail',
+          'createdAt'
+        ])
+        && hasRequiredFields(['action', 'adminUid', 'createdAt'])
+        && data.action is string
+        && data.action in ['BLOCK', 'UNBLOCK', 'SUSPEND', 'UNSUSPEND']
+        && isValidOptionalNullableString(data, 'reason', 500)
+        && isValidOptionalNullableString(data, 'previousStatus', 40)
+        && isValidOptionalNullableString(data, 'restoredStatus', 40)
+        && data.adminUid == request.auth.uid
+        && (!('adminEmail' in data) || (
+          data.adminEmail is string
+          && data.adminEmail.size() <= 254
+          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
+        ))
+        && isValidRecentOrServerTimestamp(data.createdAt);
+    }
+
+    // /adminContactRestrictions/{pairId}
+    function isValidAdminContactRestriction(data, pairId) {
+      return hasOnlyAllowedFields([
+          'pairId',
+          'participants',
+          'userAUid',
+          'userAName',
+          'userBUid',
+          'userBName',
+          'active',
+          'reason',
+          'removedReason',
+          'removedByUid',
+          'removedAt',
+          'adminUid',
+          'adminEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(['pairId', 'participants', 'active'])
+        && data.pairId is string
+        && data.pairId == pairId
+        && data.participants is list
+        && data.participants.size() == 2
+        && data.participants[0] is string
+        && data.participants[0].size() > 0
+        && data.participants[0].size() <= 128
+        && data.participants[1] is string
+        && data.participants[1].size() > 0
+        && data.participants[1].size() <= 128
+        && data.participants[0] != data.participants[1]
+        && data.active is bool
+        && (!('userAUid' in data) || (data.userAUid is string && data.userAUid.size() > 0 && data.userAUid.size() <= 128))
+        && (!('userBUid' in data) || (data.userBUid is string && data.userBUid.size() > 0 && data.userBUid.size() <= 128))
+        && isValidOptionalString(data, 'userAName', 80)
+        && isValidOptionalString(data, 'userBName', 80)
+        && isValidOptionalNullableString(data, 'reason', 500)
+        && isValidOptionalNullableString(data, 'removedReason', 500)
+        && (!('removedByUid' in data) || data.removedByUid == null || data.removedByUid == request.auth.uid)
+        && isValidOptionalNullableRecentTimestamp(data, 'removedAt')
+        && (!('adminUid' in data) || data.adminUid == request.auth.uid)
+        && (!('adminEmail' in data) || (
+          data.adminEmail is string
+          && data.adminEmail.size() <= 254
+          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
+        ))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
+    }
+
+    // /adminContactRestrictions/{pairId}/history/{entryId} (append-only)
+    function isValidRestrictionHistory(data) {
+      return hasOnlyAllowedFields([
+          'action',
+          'reason',
+          'adminUid',
+          'adminEmail',
+          'createdAt'
+        ])
+        && hasRequiredFields(['action', 'adminUid', 'createdAt'])
+        && data.action is string
+        && data.action in ['RESTRICT', 'REMOVE_RESTRICTION']
+        && isValidOptionalNullableString(data, 'reason', 500)
+        && data.adminUid == request.auth.uid
+        && (!('adminEmail' in data) || (
+          data.adminEmail is string
+          && data.adminEmail.size() <= 254
+          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
+        ))
+        && isValidRecentOrServerTimestamp(data.createdAt);
+    }
+
+    // /conversations/{conversationId}: owner moderation updates only.
+    function isValidConversationOwnerUpdate(data, existing) {
+      let allowed = [
+        'status',
+        'muted',
+        'flagged',
+        'hasMessages',
+        'lastMessageCipher',
+        'moderationNote',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(allowed)
+        && (!affected.hasAny(['status']) || (
+          'status' in data
+          && data.status is string
+          && data.status in ['ACTIVE', 'ARCHIVED', 'LOCKED', 'FLAGGED']
+        ))
+        && (!affected.hasAny(['muted']) || ('muted' in data && data.muted is bool))
+        && (!affected.hasAny(['flagged']) || ('flagged' in data && data.flagged is bool))
+        && (!affected.hasAny(['hasMessages']) || ('hasMessages' in data && data.hasMessages is bool))
+        && (!affected.hasAny(['lastMessageCipher']) || ('lastMessageCipher' in data && data.lastMessageCipher == null))
+        && (!affected.hasAny(['moderationNote']) || isValidOptionalNullableString(data, 'moderationNote', 500))
+        && (!affected.hasAny(['updatedAt']) || ('updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)));
+    }
+
+    // /conversations/{conversationId}/messages/{messageId}: owner moderation updates only.
+    function isValidMessageOwnerUpdate(data, existing) {
+      let allowed = [
+        'status',
+        'deleted',
+        'deletedAt',
+        'deletedByUid',
+        'moderationNote',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(allowed)
+        && (!affected.hasAny(['status']) || (
+          'status' in data
+          && data.status is string
+          && data.status in ['SENT', 'DELIVERED', 'READ', 'REMOVED', 'FLAGGED']
+        ))
+        && (!affected.hasAny(['deleted']) || ('deleted' in data && data.deleted is bool))
+        && (!affected.hasAny(['deletedAt']) || isValidOptionalNullableRecentTimestamp(data, 'deletedAt'))
+        && (!affected.hasAny(['deletedByUid']) || (
+          'deletedByUid' in data && (data.deletedByUid == null || data.deletedByUid == request.auth.uid)
+        ))
+        && (!affected.hasAny(['moderationNote']) || isValidOptionalNullableString(data, 'moderationNote', 500))
+        && (!affected.hasAny(['updatedAt']) || ('updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)));
+    }
+
+    // /supportTickets/{ticketId}: owner status updates only.
+    function isValidSupportTicketOwnerUpdate(data, existing) {
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(['status', 'updatedAt'])
+        && (!affected.hasAny(['status']) || (
+          'status' in data
+          && data.status is string
+          && data.status in ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED']
+        ))
+        && (!affected.hasAny(['updatedAt']) || (
+          'updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)
+        ));
+    }
+
+    // /supportTickets/{ticketId}/replies/{replyId}: owner replies only.
+    function isValidSupportReply(data, replyId) {
+      return hasOnlyAllowedFields([
+          'replyId',
+          'senderUid',
+          'senderRole',
+          'senderName',
+          'message',
+          'createdAt'
+        ])
+        && hasRequiredFields(['senderUid', 'senderRole', 'message', 'createdAt'])
+        && (!('replyId' in data) || (data.replyId is string && data.replyId == replyId))
+        && data.senderUid == request.auth.uid
+        && data.senderRole == 'OWNER'
+        && (!('senderName' in data) || (
+          data.senderName is string
+          && data.senderName.trim().size() >= 1
+          && data.senderName.size() <= 80
+        ))
+        && data.message is string
+        && data.message.trim().size() >= 1
+        && data.message.size() <= 4000
+        && isValidRecentOrServerTimestamp(data.createdAt);
+    }
+
+    // /systemSettings/global
+    function isValidSystemSettings(data) {
+      return hasOnlyAllowedFields([
+          'requireApproval',
+          'registrationEnabled',
+          'messagingEnabled',
+          'maintenanceMode',
+          'updatedAt',
+          'appNotice',
+          'maintenanceMessage'
+        ])
+        && (!('requireApproval' in data) || data.requireApproval is bool)
+        && (!('registrationEnabled' in data) || data.registrationEnabled is bool)
+        && (!('messagingEnabled' in data) || data.messagingEnabled is bool)
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && isValidOptionalString(data, 'appNotice', 500)
+        && isValidOptionalString(data, 'maintenanceMessage', 500)
+        && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
+    }
+
+    // /adminLogs/{logId}: immutable append-only audit trail.
+    function isValidAdminLog(data) {
+      return hasOnlyAllowedFields([
+          'actorUid',
+          'actorEmail',
+          'action',
+          'targetUid',
+          'reason',
+          'ipAddress',
+          'userAgent',
+          'metadata',
+          'createdAt'
+        ])
+        && hasRequiredFields(['actorUid', 'action', 'createdAt'])
+        && data.actorUid == request.auth.uid
+        && (!('actorEmail' in data) || (
+          data.actorEmail is string
+          && data.actorEmail.size() <= 254
+          && (data.actorEmail == '' || data.actorEmail.lower() == request.auth.token.get('email', '').lower())
+        ))
+        && data.action is string
+        && data.action.size() > 0
+        && data.action.size() <= 100
+        && isValidOptionalNullableString(data, 'targetUid', 128)
+        && isValidOptionalString(data, 'reason', 500)
+        && isValidOptionalString(data, 'ipAddress', 64)
+        && isValidOptionalString(data, 'userAgent', 300)
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 20))
+        && data.createdAt == request.time;
+    }
+
+    // /notifications/{notificationId}: Spark-mode owner notifications.
+    function isValidNotification(data) {
+      return hasOnlyAllowedFields([
+          'title',
+          'body',
+          'targetType',
+          'targetUid',
+          'targetLabel',
+          'mode',
+          'autoTrigger',
+          'status',
+          'scheduledFor',
+          'sentAt',
+          'priority',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields([
+          'title',
+          'body',
+          'targetType',
+          'mode',
+          'status',
+          'priority',
+          'createdByUid',
+          'createdAt'
+        ])
+        && data.title is string
+        && data.title.trim().size() >= 2
+        && data.title.size() <= 120
+        && data.body is string
+        && data.body.trim().size() >= 2
+        && data.body.size() <= 1000
+        && data.targetType is string
+        && data.targetType in ['ALL', 'USER']
+        && (
+          (data.targetType == 'ALL' && (!('targetUid' in data) || data.targetUid == null || data.targetUid == ''))
+          || (data.targetType == 'USER' && 'targetUid' in data && data.targetUid is string && data.targetUid.size() > 0 && data.targetUid.size() <= 128)
+        )
+        && isValidOptionalNullableString(data, 'targetLabel', 120)
+        && data.mode is string
+        && data.mode in ['INSTANT', 'SCHEDULED', 'AUTO']
+        && isValidOptionalNullableString(data, 'autoTrigger', 80)
+        && data.status is string
+        && data.status in ['SENT', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'DRAFT']
+        && (data.mode != 'SCHEDULED' || ('scheduledFor' in data && data.scheduledFor is timestamp))
+        && (data.mode != 'AUTO' || data.status != 'SENT')
+        && (!('scheduledFor' in data) || data.scheduledFor == null || data.scheduledFor is timestamp)
+        && (!('sentAt' in data) || data.sentAt == null || data.sentAt is timestamp)
+        && data.priority is string
+        && data.priority in ['normal', 'high']
+        && data.createdByUid is string
+        && data.createdByUid.size() > 0
+        && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
+    }
+
+    // /announcements/{id}: owner-write only.
     function isValidAnnouncement(data) {
       return hasOnlyAllowedFields(['title', 'body', 'createdBy', 'createdAt', 'updatedAt'])
         && hasRequiredFields(['title', 'body', 'createdBy', 'createdAt'])
@@ -328,41 +786,59 @@ service cloud.firestore {
     // ===============================================================
 
     // User profile (contains PII: email, masked phone, phone hash/packet, FCM tokens).
-    // Strictly private to self or owner. All creation/deletion & privileged updates are backend-only.
+    // Owner can read, update (validated), and delete.
+    // Non-owner self can read and update ONLY notificationPreferences & updatedAt (when not blocked/suspended/rejected).
     match /users/{uid} {
       allow read: if isSelf(uid) || isOwner();
       allow create: if false;
-      allow update: if isSelf(uid)
-        && resource != null
-        && resource.data.get('accountStatus', '') != 'BLOCKED'
-        && resource.data.get('accountStatus', '') != 'SUSPENDED'
-        && resource.data.get('accountStatus', '') != 'REJECTED'
-        && resource.data.get('disabled', false) != true
-        && resource.data.get('accountDeleted', false) != true
-        && isValidUserSelfUpdate(request.resource.data, resource.data);
-      allow delete: if false;
+      allow update: if resource != null && (
+        (isOwner() && isValidUserOwnerUpdate(request.resource.data, resource.data))
+        || (
+          isSelf(uid)
+          && resource.data.get('accountStatus', '') != 'BLOCKED'
+          && resource.data.get('accountStatus', '') != 'SUSPENDED'
+          && resource.data.get('accountStatus', '') != 'REJECTED'
+          && resource.data.get('disabled', false) != true
+          && resource.data.get('accountDeleted', false) != true
+          && isValidUserSelfUpdate(request.resource.data, resource.data)
+        )
+      );
+      allow delete: if isOwner();
     }
 
-    // Non-PII public directory profile (maintained solely by backend Admin SDK).
+    // Non-PII public directory profile.
     // Approved users can only read APPROVED profiles (cannot enumerate pending/blocked/rejected/suspended users).
+    // Owner can create, update, and delete (validated, zero PII allowed).
     match /publicProfiles/{uid} {
       allow read: if isOwner()
         || isSelf(uid)
         || (isApprovedUser() && resource != null && resource.data.get('accountStatus', '') == 'APPROVED');
-      allow write: if false;
+      allow create: if isOwner()
+        && isValidPublicProfile(request.resource.data, uid)
+        && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt));
+      allow update: if isOwner()
+        && resource != null
+        && isValidPublicProfile(request.resource.data, uid)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if isOwner();
     }
 
-    // Atomic HMAC-SHA256 phone uniqueness index — 100% backend Admin SDK only.
+    // Atomic HMAC-SHA256 phone uniqueness index.
+    // Owner can read & delete for Spark-mode cleanup on user deletion; zero client create/update.
     match /phoneIndex/{phoneHash} {
-      allow read, write: if false;
+      allow read, delete: if isOwner();
+      allow create, update: if false;
     }
 
-    // Prefix packet bucket index optimization — 100% backend Admin SDK only.
+    // Prefix packet bucket index optimization.
+    // Owner can read & delete packets/entries for cleanup; zero client create/update.
     match /phonePackets/{packet} {
-      allow read, write: if false;
+      allow read, delete: if isOwner();
+      allow create, update: if false;
 
       match /entries/{phoneHash} {
-        allow read, write: if false;
+        allow read, delete: if isOwner();
+        allow create, update: if false;
       }
 
       match /{sub=**} {
@@ -370,14 +846,19 @@ service cloud.firestore {
       }
     }
 
-    // Pending/reviewed registration requests (backend-managed).
+    // Pending/reviewed registration requests (self can read own; owner can read/update/delete).
     match /registrationRequests/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow write: if false;
+      allow create: if false;
+      allow update: if isOwner()
+        && resource != null
+        && isValidRegistrationRequestUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner();
     }
 
     // Encrypted 1:1 conversations and KMS-wrapped message envelopes.
-    // Zero direct client writes: Cloud Functions enforce blocks, restrictions, & KMS encryption.
+    // Non-owners strictly read-only participant access; NO client message creation.
+    // Owner can read, moderate (update validated flags), and delete.
     match /conversations/{conversationId} {
       allow read: if isOwner()
         || (
@@ -386,81 +867,160 @@ service cloud.firestore {
           && resource.data.get('participants', []) is list
           && request.auth.uid in resource.data.get('participants', [])
         );
-      allow write: if false;
+      allow create: if false;
+      allow update: if isOwner()
+        && resource != null
+        && isValidConversationOwnerUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner();
 
       match /messages/{messageId} {
         allow read: if isOwner() || isConversationParticipant(conversationId);
-        allow write: if false;
+        allow create: if false;
+        allow update: if isOwner()
+          && resource != null
+          && isValidMessageOwnerUpdate(request.resource.data, resource.data);
+        allow delete: if isOwner();
       }
     }
 
     // Directional user blocks. Visible ONLY to the blocker or the owner.
-    // Never expose another user's block list or leak block status to the blocked user.
     match /userBlocks/{blockId} {
       allow read: if isOwner()
         || (signedIn() && resource != null && resource.data.get('blockerUid', '') == request.auth.uid);
       allow write: if false;
     }
 
-    // Owner-level account blocks and immutable history (owner-only read, backend-only write).
+    // Owner-level account blocks and immutable append-only history.
     match /adminAccountBlocks/{uid} {
       allow read: if isOwner();
-      allow write: if false;
+      allow create: if isOwner()
+        && isValidAdminAccountBlock(request.resource.data, uid)
+        && (!('blockedAt' in request.resource.data) || request.resource.data.blockedAt == null || isValidRecentOrServerTimestamp(request.resource.data.blockedAt));
+      allow update: if isOwner()
+        && resource != null
+        && isValidAdminAccountBlock(request.resource.data, uid)
+        && areImmutableFieldsUnchanged(['uid']);
+      allow delete: if false;
 
       match /history/{entryId} {
         allow read: if isOwner();
-        allow write: if false;
+        allow create: if isOwner()
+          && existsAfter(/databases/$(database)/documents/adminAccountBlocks/$(uid))
+          && isValidAdminBlockHistory(request.resource.data);
+        allow update, delete: if false;
       }
     }
 
-    // Owner-level mutual contact restrictions and history (owner-only read, backend-only write).
+    // Owner-level mutual contact restrictions and immutable append-only history.
     match /adminContactRestrictions/{pairId} {
       allow read: if isOwner();
-      allow write: if false;
+      allow create: if isOwner()
+        && isValidAdminContactRestriction(request.resource.data, pairId)
+        && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt));
+      allow update: if isOwner()
+        && resource != null
+        && isValidAdminContactRestriction(request.resource.data, pairId)
+        && areImmutableFieldsUnchanged(['pairId', 'participants', 'userAUid', 'userBUid', 'createdAt']);
+      allow delete: if false;
 
       match /history/{entryId} {
         allow read: if isOwner();
-        allow write: if false;
+        allow create: if isOwner()
+          && existsAfter(/databases/$(database)/documents/adminContactRestrictions/$(pairId))
+          && isValidRestrictionHistory(request.resource.data);
+        allow update, delete: if false;
       }
     }
 
-    // In-app Firebase support tickets & replies (backend creates/updates statuses).
+    // In-app Firebase support tickets & owner replies.
+    // Ticket owner can read own tickets & replies (cannot change status or create replies).
     match /supportTickets/{ticketId} {
       allow read: if isOwner()
         || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
-      allow write: if false;
+      allow create: if false;
+      allow update: if isOwner()
+        && resource != null
+        && isValidSupportTicketOwnerUpdate(request.resource.data, resource.data);
+      allow delete: if false;
 
       match /replies/{replyId} {
         allow read: if isOwner() || isTicketOwner(ticketId);
-        allow write: if false;
+        allow create: if isOwner()
+          && exists(/databases/$(database)/documents/supportTickets/$(ticketId))
+          && isValidSupportReply(request.resource.data, replyId);
+        allow update, delete: if false;
       }
     }
 
-    // Global platform settings (signed-in users may read 'global' only; owner reads any).
+    // Global platform settings (signed-in users may read 'global' only; owner reads any and writes 'global').
     match /systemSettings/{docId} {
       allow read: if isOwner() || (signedIn() && docId == 'global');
-      allow write: if false;
+      allow create: if isOwner()
+        && docId == 'global'
+        && hasRequiredFields([
+          'requireApproval',
+          'registrationEnabled',
+          'messagingEnabled',
+          'maintenanceMode'
+        ])
+        && isValidSystemSettings(request.resource.data);
+      allow update: if isOwner()
+        && docId == 'global'
+        && isValidSystemSettings(request.resource.data);
+      allow delete: if false;
     }
 
-    // Immutable owner audit trail (owner-only read, backend-only write).
+    // IMMUTABLE append-only owner audit trail.
     match /adminLogs/{logId} {
       allow read: if isOwner();
-      allow write: if false;
+      allow create: if isOwner() && isValidAdminLog(request.resource.data);
+      allow update, delete: if false;
     }
 
-    // FCM device tokens (private to self or owner; backend callable writes).
+    // Spark-mode owner notifications (instant, scheduled, auto, edit, delete).
+    // Approved users can read ONLY SENT notifications targeting ALL or their own uid.
+    match /notifications/{notificationId} {
+      allow read: if isOwner()
+        || (
+          isApprovedUser()
+          && resource != null
+          && resource.data.get('status', '') == 'SENT'
+          && (
+            resource.data.get('targetType', '') == 'ALL'
+            || resource.data.get('targetUid', '') == request.auth.uid
+          )
+        );
+      allow create: if isOwner()
+        && isValidNotification(request.resource.data)
+        && request.resource.data.createdByUid == request.auth.uid
+        && isValidRecentOrServerTimestamp(request.resource.data.createdAt)
+        && (!('updatedAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.updatedAt));
+      allow update: if isOwner()
+        && resource != null
+        && isValidNotification(request.resource.data)
+        && areImmutableFieldsUnchanged(['createdByUid', 'createdAt'])
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt'])
+          || ('updatedAt' in request.resource.data && isValidRecentOrServerTimestamp(request.resource.data.updatedAt))
+        );
+      allow delete: if isOwner();
+    }
+
+    // FCM device tokens (private to self or owner; owner can delete on cleanup).
     match /deviceTokens/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow write: if false;
+      allow create, update: if false;
+      allow delete: if isOwner();
     }
 
-    // Google Drive connection metadata only — NO OAuth tokens (private to self or owner).
+    // Google Drive connection metadata only — NO OAuth tokens (private to self or owner; owner can delete).
     match /driveConnections/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow write: if false;
+      allow create, update: if false;
+      allow delete: if isOwner();
     }
 
-    // Encrypted Google Drive backup metadata records (visible to owner or owning user).
+    // Encrypted Google Drive backup metadata records (visible to owner or owning user; no spoofing).
     match /backupRecords/{recordId} {
       allow read: if isOwner()
         || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
@@ -471,14 +1031,13 @@ service cloud.firestore {
     // Legacy Collections (Locked Down Read-Only for Safe Migration)
     // ===============================================================
 
-    // Legacy admin directory (self or owner read only; NOT used for authorization; backend-only write).
+    // Admin directory (self or owner read only; strictly server/console-managed, NOT client-writable).
     match /admins/{uid} {
       allow read: if isSelf(uid) || isOwner();
       allow write: if false;
     }
 
     // Legacy direct & group chats — READ-ONLY for owner or approved members.
-    // All messaging writes MUST go through KMS-encrypted /conversations Cloud Functions.
     match /chats/{chatId} {
       allow read: if isOwner()
         || (
@@ -518,8 +1077,10 @@ service cloud.firestore {
       allow create: if isOwner()
         && isValidAnnouncement(request.resource.data)
         && request.resource.data.get('createdBy', '') == request.auth.uid
-        && isValidRecentOrServerTimestamp(request.resource.data.get('createdAt', null));
+        && isValidRecentOrServerTimestamp(request.resource.data.createdAt)
+        && (!('updatedAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.updatedAt));
       allow update: if isOwner()
+        && resource != null
         && isValidAnnouncement(request.resource.data)
         && areImmutableFieldsUnchanged(['createdBy', 'createdAt'])
         && (
