@@ -136,7 +136,7 @@ object CodeBihinRepository {
     suspend fun checkPhoneAvailability(e164Phone: String): Boolean {
         val res = functions.getHttpsCallable("checkPhoneAvailability")
             .call(mapOf("phoneNumber" to e164Phone)).await()
-        val map = res.data as? Map<*, *> ?: return false
+        val map = res.getData() as? Map<*, *> ?: return false
         return map["available"] == true
     }
 
@@ -148,7 +148,7 @@ object CodeBihinRepository {
                 "phoneVerified" to phoneVerified
             )
         ).await()
-        val map = res.data as? Map<*, *> ?: emptyMap<String, Any>()
+        val map = res.getData() as? Map<*, *> ?: emptyMap<String, Any>()
         return AccountStatus.from(map["accountStatus"] as? String)
     }
 
@@ -306,7 +306,7 @@ object CodeBihinRepository {
 
     suspend fun listConversations(): List<ConversationItem> {
         val res = functions.getHttpsCallable("listConversations").call().await()
-        val root = res.data as? Map<*, *> ?: return emptyList()
+        val root = res.getData() as? Map<*, *> ?: return emptyList()
         val list = root["conversations"] as? List<*> ?: return emptyList()
         return list.mapNotNull { entry ->
             val m = entry as? Map<*, *> ?: return@mapNotNull null
@@ -332,7 +332,7 @@ object CodeBihinRepository {
         val res = functions.getHttpsCallable("createOrGetConversation").call(
             mapOf("peerUid" to peerUid, "senderDisplayName" to myName)
         ).await()
-        val m = res.data as? Map<*, *> ?: error("Invalid conversation response.")
+        val m = res.getData() as? Map<*, *> ?: error("Invalid conversation response.")
         return ConversationItem(
             conversationId = m["conversationId"] as? String ?: "",
             peerUid = m["peerUid"] as? String ?: peerUid,
@@ -353,7 +353,7 @@ object CodeBihinRepository {
     suspend fun getConversationMessages(conversationId: String): MessagesResponse {
         val res = functions.getHttpsCallable("getConversationMessages")
             .call(mapOf("conversationId" to conversationId, "limit" to 150)).await()
-        val root = res.data as? Map<*, *> ?: emptyMap<String, Any>()
+        val root = res.getData() as? Map<*, *> ?: emptyMap<String, Any>()
         val rawMsgs = root["messages"] as? List<*> ?: emptyList<Any>()
         val msgs = rawMsgs.mapNotNull { item ->
             val m = item as? Map<*, *> ?: return@mapNotNull null
@@ -418,7 +418,7 @@ object CodeBihinRepository {
     suspend fun matchContacts(e164Numbers: List<String>): List<DirectoryUser> {
         val res = functions.getHttpsCallable("matchContacts")
             .call(mapOf("phoneNumbers" to e164Numbers.take(200))).await()
-        val root = res.data as? Map<*, *> ?: return emptyList()
+        val root = res.getData() as? Map<*, *> ?: return emptyList()
         val list = root["matches"] as? List<*> ?: return emptyList()
         return list.mapNotNull { entry ->
             val m = entry as? Map<*, *> ?: return@mapNotNull null
@@ -485,7 +485,7 @@ object CodeBihinRepository {
         val res = functions.getHttpsCallable("createSupportTicket").call(
             mapOf("subject" to subject.trim(), "message" to message.trim())
         ).await()
-        val m = res.data as? Map<*, *> ?: emptyMap<String, Any>()
+        val m = res.getData() as? Map<*, *> ?: emptyMap<String, Any>()
         return m["ticketId"] as? String ?: ""
     }
 
