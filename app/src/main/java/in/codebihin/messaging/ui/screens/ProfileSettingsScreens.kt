@@ -1,0 +1,1065 @@
+package `in`.codebihin.messaging.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import `in`.codebihin.messaging.BuildConfig
+import `in`.codebihin.messaging.data.*
+import `in`.codebihin.messaging.ui.components.*
+import `in`.codebihin.messaging.ui.theme.CodeBihinColors
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Composable
+fun SettingsScreen(
+    profile: UserProfile,
+    onBack: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenBlockedUsers: () -> Unit,
+    onOpenChatBackup: () -> Unit,
+    onOpenContactUs: () -> Unit,
+    onOpenSupportHistory: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar(title = "Settings", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .background(Color.White)
+        ) {
+            // Centered clean profile header matching image.png mockup
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenProfile() }
+                    .padding(vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(modifier = Modifier.size(92.dp)) {
+                    AvatarCircle(
+                        name = profile.displayName.ifBlank { "C" },
+                        size = 92.dp,
+                        backgroundColor = CodeBihinColors.PrimaryBlueLight,
+                        contentColor = CodeBihinColors.PrimaryBlueDark
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset(y = 6.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(CodeBihinColors.TextPrimary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.CameraAlt,
+                            contentDescription = "Profile photo",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    profile.displayName.ifBlank { "CodeBihin User" },
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    profile.email,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CodeBihinColors.TextSecondary
+                )
+            }
+
+            HorizontalDivider(color = CodeBihinColors.SurfaceSoft, thickness = 8.dp)
+
+            Text(
+                "SETTINGS",
+                style = MaterialTheme.typography.labelSmall,
+                color = CodeBihinColors.TextSecondary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+            SettingsRow(Icons.Filled.Person, "Account & Profile", onClick = onOpenProfile)
+            SettingsRow(Icons.Filled.Notifications, "Notifications", onClick = onOpenNotifications)
+            SettingsRow(Icons.Filled.Block, "Blocked Users", onClick = onOpenBlockedUsers)
+            SettingsRow(Icons.Filled.Backup, "Chat Backup (Google Drive)", onClick = onOpenChatBackup)
+
+            HorizontalDivider(color = CodeBihinColors.SurfaceSoft, thickness = 8.dp)
+
+            Text(
+                "SUPPORT & LEGAL",
+                style = MaterialTheme.typography.labelSmall,
+                color = CodeBihinColors.TextSecondary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+            SettingsRow(Icons.Filled.SupportAgent, "Contact Us", onClick = onOpenContactUs)
+            SettingsRow(Icons.Filled.History, "My Support Requests", onClick = onOpenSupportHistory)
+            SettingsRow(Icons.Filled.PrivacyTip, "Privacy Policy", onClick = onOpenPrivacyPolicy)
+            SettingsRow(Icons.Filled.Info, "About CodeBihin", onClick = onOpenAbout)
+
+            HorizontalDivider(color = CodeBihinColors.SurfaceSoft, thickness = 8.dp)
+
+            SettingsRow(
+                Icons.AutoMirrored.Filled.Logout,
+                "Sign Out",
+                tint = CodeBihinColors.DangerRed,
+                onClick = onSignOut
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    tint: Color = CodeBihinColors.TextPrimary,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = tint, modifier = Modifier.weight(1f))
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = CodeBihinColors.TextSecondary
+        )
+    }
+    HorizontalDivider(color = CodeBihinColors.BorderLight.copy(alpha = 0.5f), modifier = Modifier.padding(start = 58.dp))
+}
+
+@Composable
+fun ProfileScreen(
+    profile: UserProfile,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var displayName by remember(profile.displayName) { mutableStateOf(profile.displayName) }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+    var infoMsg by remember { mutableStateOf("") }
+    var pendingPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val data = result.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            val authResult = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)
+            val token = authResult.accessToken
+            val bytes = pendingPhotoBytes
+            if (!token.isNullOrBlank() && bytes != null) {
+                busy = true
+                scope.launch {
+                    runCatching {
+                        val uploaded = GoogleDriveHelper.uploadBytesToDrive(
+                            accessToken = token,
+                            fileName = "codebihin_profile_${profile.uid}.jpg",
+                            mimeType = "image/jpeg",
+                            bytes = bytes,
+                            appTag = "codebihin_profile_photo"
+                        )
+                        GoogleDriveHelper.cacheProfileImageLocally(context, profile.uid, bytes)
+                        CodeBihinRepository.saveDriveConnection(true, profile.email)
+                        CodeBihinRepository.updateProfilePhotoDriveId(uploaded.fileId)
+                    }.onSuccess {
+                        infoMsg = "Profile photo saved to your personal Google Drive."
+                    }.onFailure { err ->
+                        errorMsg = err.localizedMessage ?: "Drive upload failed."
+                    }
+                    pendingPhotoBytes = null
+                    busy = false
+                }
+            }
+        }.onFailure { err ->
+            errorMsg = err.localizedMessage ?: "Drive authorization canceled."
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            errorMsg = "Could not read selected image."
+            return@rememberLauncherForActivityResult
+        }
+        if (bytes.size > 5 * 1024 * 1024) {
+            errorMsg = "Please choose an image smaller than 5 MB."
+            return@rememberLauncherForActivityResult
+        }
+        pendingPhotoBytes = bytes
+        val req = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(GoogleDriveHelper.DRIVE_FILE_SCOPE)))
+            .build()
+        Identity.getAuthorizationClient(context).authorize(req)
+            .addOnSuccessListener { res ->
+                if (res.hasResolution()) {
+                    val intentSender = res.pendingIntent?.intentSender ?: return@addOnSuccessListener
+                    driveAuthLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                } else {
+                    val token = res.accessToken ?: return@addOnSuccessListener
+                    busy = true
+                    scope.launch {
+                        runCatching {
+                            val uploaded = GoogleDriveHelper.uploadBytesToDrive(
+                                accessToken = token,
+                                fileName = "codebihin_profile_${profile.uid}.jpg",
+                                mimeType = "image/jpeg",
+                                bytes = bytes,
+                                appTag = "codebihin_profile_photo"
+                            )
+                            CodeBihinRepository.saveDriveConnection(true, profile.email)
+                            CodeBihinRepository.updateProfilePhotoDriveId(uploaded.fileId)
+                        }.onSuccess {
+                            infoMsg = "Profile photo updated in your personal Google Drive."
+                        }.onFailure { err ->
+                            errorMsg = err.localizedMessage ?: "Upload failed."
+                        }
+                        busy = false
+                    }
+                }
+            }
+            .addOnFailureListener { err ->
+                errorMsg = err.localizedMessage ?: "Could not authorize Google Drive (drive.file scope)."
+            }
+    }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("Profile", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AvatarCircle(name = profile.displayName, size = 84.dp)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { imagePicker.launch("image/*") },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Icon(Icons.Filled.CameraAlt, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Upload to My Google Drive")
+                }
+                Text(
+                    "Stored privately in your own Google Drive using narrow drive.file permission.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CodeBihinColors.TextSecondary
+                )
+                if (profile.drivePhotoFileId.isNotBlank()) {
+                    Text(
+                        "Drive File ID linked",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CodeBihinColors.SuccessGreen
+                    )
+                }
+            }
+
+            ErrorBanner(errorMsg)
+            InfoBanner(infoMsg)
+
+            OutlinedTextField(
+                value = displayName,
+                onValueChange = { displayName = it },
+                label = { Text("Display Name") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = profile.email,
+                onValueChange = {},
+                enabled = false,
+                label = { Text("Registered Email") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = profile.phoneE164Masked.ifBlank { "Not set" },
+                onValueChange = {},
+                enabled = false,
+                label = { Text("Verified Mobile (${if (profile.phoneVerified) "Verified" else "Pending"})") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = profile.accountStatus.raw,
+                onValueChange = {},
+                enabled = false,
+                label = { Text("Account Status") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = formatFullDateTime(profile.createdAtMs),
+                onValueChange = {},
+                enabled = false,
+                label = { Text("Registration Date") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    busy = true; errorMsg = ""; infoMsg = ""
+                    scope.launch {
+                        runCatching { CodeBihinRepository.updateDisplayName(displayName) }
+                            .onSuccess { infoMsg = "Display name updated." }
+                            .onFailure { errorMsg = it.localizedMessage ?: "Failed to update name." }
+                        busy = false
+                    }
+                },
+                enabled = !busy && displayName.trim().length >= 2,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) { Text("Save Display Name") }
+        }
+    }
+}
+
+@Composable
+fun BlockedUsersScreen(
+    blockedUsers: List<BlockedUserRecord>,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var confirmTarget by remember { mutableStateOf<BlockedUserRecord?>(null) }
+    var errorMsg by remember { mutableStateOf("") }
+    var infoMsg by remember { mutableStateOf("") }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("Blocked Users", "${blockedUsers.size} blocked", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            ErrorBanner(errorMsg, modifier = Modifier.padding(16.dp))
+            InfoBanner(infoMsg, modifier = Modifier.padding(16.dp))
+            if (blockedUsers.isEmpty()) {
+                EmptyPlaceholder(
+                    icon = Icons.Filled.Block,
+                    title = "No blocked users",
+                    subtitle = "Users you block cannot send you new messages or start conversations with you."
+                )
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(blockedUsers, key = { it.blockedUid }) { record ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AvatarCircle(name = record.blockedDisplayName, size = 46.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(record.blockedDisplayName, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Blocked ${formatTimestamp(record.createdAtMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CodeBihinColors.TextSecondary
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { confirmTarget = record },
+                                shape = RoundedCornerShape(18.dp)
+                            ) { Text("Unblock") }
+                        }
+                        HorizontalDivider(color = CodeBihinColors.BorderLight.copy(alpha = 0.5f))
+                    }
+                }
+            }
+        }
+    }
+
+    confirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmTarget = null },
+            title = { Text("Unblock ${target.blockedDisplayName}?") },
+            text = { Text("Communication will be restored if no administrative restriction applies.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmTarget = null
+                    scope.launch {
+                        runCatching { CodeBihinRepository.unblockUser(target.blockedUid) }
+                            .onSuccess { infoMsg = "${target.blockedDisplayName} unblocked." }
+                            .onFailure { errorMsg = it.localizedMessage ?: "Unblock failed." }
+                    }
+                }) { Text("Unblock") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun NotificationSettingsScreen(
+    prefs: NotificationPreferences,
+    onRequestSystemNotifications: () -> Unit,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var state by remember(prefs) { mutableStateOf(prefs) }
+    var savedMsg by remember { mutableStateOf("") }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("Notifications", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            InfoBanner("Message push notifications do NOT include sensitive plaintext message previews by default.")
+            SwitchRow("New message alerts", state.messages) { state = state.copy(messages = it) }
+            SwitchRow("Support ticket updates", state.support) { state = state.copy(support = it) }
+            SwitchRow("Account status updates", state.accountStatus) { state = state.copy(accountStatus = it) }
+            InfoBanner(savedMsg)
+            Button(
+                onClick = {
+                    scope.launch {
+                        runCatching { CodeBihinRepository.updateNotificationPreferences(state) }
+                            .onSuccess { savedMsg = "Notification preferences saved." }
+                    }
+                },
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) { Text("Save Preferences") }
+            OutlinedButton(
+                onClick = onRequestSystemNotifications,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text("Open Android Notification Settings") }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+fun ChatBackupScreen(
+    uid: String,
+    email: String,
+    driveInfo: DriveConnectionInfo,
+    backups: List<BackupRecord>,
+    conversations: List<ConversationItem>,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var passphrase by remember { mutableStateOf("") }
+    var schedule by remember { mutableStateOf("Manual only") }
+    var busy by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf("") }
+    var pendingAction by remember { mutableStateOf("") } // "connect", "backup", "restore"
+    var restoreFileId by remember { mutableStateOf("") }
+
+    suspend fun performWithToken(token: String) {
+        busy = true; errorMsg = ""; statusMsg = ""
+        try {
+            when (pendingAction) {
+                "connect" -> {
+                    CodeBihinRepository.saveDriveConnection(true, email)
+                    statusMsg = "Personal Google Drive connected (drive.file scope)."
+                }
+                "backup" -> {
+                    val exportArr = JSONArray()
+                    var msgCount = 0
+                    for (conv in conversations) {
+                        val resp = CodeBihinRepository.getConversationMessages(conv.conversationId)
+                        val convJson = JSONObject().apply {
+                            put("conversationId", conv.conversationId)
+                            put("peerName", conv.peerName)
+                            put("messages", JSONArray().apply {
+                                resp.messages.forEach { m ->
+                                    msgCount++
+                                    put(JSONObject().apply {
+                                        put("senderUid", m.senderUid)
+                                        put("text", m.text)
+                                        put("createdAtMs", m.createdAtMs)
+                                    })
+                                }
+                            })
+                        }
+                        exportArr.put(convJson)
+                    }
+                    val plainJson = JSONObject().apply {
+                        put("uid", uid)
+                        put("exportedAtMs", System.currentTimeMillis())
+                        put("conversations", exportArr)
+                    }.toString()
+                    val encrypted = GoogleDriveHelper.encryptBackupPayload(plainJson, passphrase)
+                    val upload = GoogleDriveHelper.uploadBytesToDrive(
+                        accessToken = token,
+                        fileName = "codebihin_backup_${System.currentTimeMillis()}.cbenc",
+                        mimeType = "application/octet-stream",
+                        bytes = encrypted,
+                        appTag = "codebihin_backup"
+                    )
+                    CodeBihinRepository.saveDriveConnection(true, email)
+                    CodeBihinRepository.recordBackupMetadata(
+                        driveFileId = upload.fileId,
+                        sizeBytes = upload.sizeBytes,
+                        messageCount = msgCount,
+                        sha256Checksum = upload.sha256Checksum
+                    )
+                    statusMsg = "Encrypted backup uploaded to your Google Drive ($msgCount messages)."
+                }
+                "restore" -> {
+                    val encrypted = GoogleDriveHelper.downloadFileFromDrive(token, restoreFileId)
+                    val plain = GoogleDriveHelper.decryptBackupPayload(encrypted, passphrase)
+                    val json = JSONObject(plain)
+                    val count = json.optJSONArray("conversations")?.length() ?: 0
+                    statusMsg = "Backup verified & decrypted successfully ($count conversations)."
+                }
+            }
+        } catch (err: Exception) {
+            errorMsg = err.localizedMessage ?: "Google Drive operation failed."
+        } finally {
+            busy = false
+            pendingAction = ""
+        }
+    }
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val data = result.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            val token = Identity.getAuthorizationClient(context)
+                .getAuthorizationResultFromIntent(data).accessToken
+            if (!token.isNullOrBlank()) scope.launch { performWithToken(token) }
+        }.onFailure { errorMsg = it.localizedMessage ?: "Authorization canceled." }
+    }
+
+    fun requestDriveAndRun(action: String) {
+        pendingAction = action
+        val req = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(GoogleDriveHelper.DRIVE_FILE_SCOPE)))
+            .build()
+        Identity.getAuthorizationClient(context).authorize(req)
+            .addOnSuccessListener { res ->
+                if (res.hasResolution()) {
+                    val sender = res.pendingIntent?.intentSender ?: return@addOnSuccessListener
+                    launcher.launch(IntentSenderRequest.Builder(sender).build())
+                } else {
+                    val token = res.accessToken ?: return@addOnSuccessListener
+                    scope.launch { performWithToken(token) }
+                }
+            }
+            .addOnFailureListener { err ->
+                errorMsg = err.localizedMessage ?: "Google Drive authorization failed."
+            }
+    }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("Chat Backup", "Personal Google Drive", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Last backup card matching image_4.png structure
+            Surface(color = CodeBihinColors.SurfaceSoft, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Last Backup", style = MaterialTheme.typography.titleMedium, color = CodeBihinColors.PrimaryBlue)
+                    val latest = backups.firstOrNull()
+                    if (latest != null) {
+                        Text("Google Drive: ${formatFullDateTime(latest.createdAtMs)}", style = MaterialTheme.typography.bodySmall)
+                        Text("Size: ${formatBytes(latest.sizeBytes)} • ${latest.messageCount} messages", style = MaterialTheme.typography.bodySmall)
+                        Text("Encryption: ${latest.encryptionMethod}", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("No backups recorded yet.", style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
+                    }
+                    Text(
+                        "Drive Account: ${if (driveInfo.connected) driveInfo.driveEmail else "Not connected"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (driveInfo.connected) CodeBihinColors.SuccessGreen else CodeBihinColors.TextSecondary
+                    )
+                }
+            }
+
+            Text(
+                "Backups are encrypted on your device with AES-256-GCM before uploading to YOUR own Google Drive. Never stored in the owner's Drive.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CodeBihinColors.TextSecondary
+            )
+
+            OutlinedTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                label = { Text("Backup Encryption Passphrase (min 6 chars)") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            ErrorBanner(errorMsg)
+            InfoBanner(statusMsg)
+
+            Button(
+                onClick = {
+                    if (passphrase.length < 6) errorMsg = "Enter a backup passphrase of at least 6 characters."
+                    else requestDriveAndRun("backup")
+                },
+                enabled = !busy,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) { Text(if (busy) "Working…" else "BACK UP NOW") }
+
+            OutlinedButton(
+                onClick = { requestDriveAndRun("connect") },
+                enabled = !busy,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text(if (driveInfo.connected) "Reconnect Personal Google Drive" else "Connect Personal Google Drive") }
+
+            // Schedule preference label
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Backup Schedule", style = MaterialTheme.typography.titleSmall)
+                listOf("Manual only", "Weekly", "Monthly").forEach { opt ->
+                    FilterChip(
+                        selected = schedule == opt,
+                        onClick = { schedule = opt },
+                        label = { Text(opt, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            if (backups.isNotEmpty()) {
+                Text("Backup History", style = MaterialTheme.typography.titleMedium)
+                backups.forEach { rec ->
+                    Surface(
+                        color = CodeBihinColors.SurfaceSoft,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(formatFullDateTime(rec.createdAtMs), style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "${formatBytes(rec.sizeBytes)} • ${rec.messageCount} msgs • ${rec.status}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CodeBihinColors.TextSecondary
+                                )
+                            }
+                            TextButton(onClick = {
+                                if (passphrase.length < 6) errorMsg = "Enter your backup passphrase to restore."
+                                else {
+                                    restoreFileId = rec.driveFileId
+                                    requestDriveAndRun("restore")
+                                }
+                            }) { Text("Restore") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ContactUsScreen(
+    profile: UserProfile,
+    onBack: () -> Unit,
+    onTicketCreated: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var subject by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+    var successMsg by remember { mutableStateOf("") }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("Contact Us", BuildConfig.SUPPORT_EMAIL, onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Option A: Mail intent (no automatic sending, no SMTP)
+            Surface(color = CodeBihinColors.SurfaceSoft, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Option A: Mail Us", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Opens your default email app addressed to ${BuildConfig.SUPPORT_EMAIL}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CodeBihinColors.TextSecondary
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                data = Uri.parse("mailto:${BuildConfig.SUPPORT_EMAIL}")
+                                putExtra(Intent.EXTRA_SUBJECT, "CodeBihin Support Request")
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Icon(Icons.Filled.Email, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Email App")
+                    }
+                }
+            }
+
+            // Option B: Firebase-backed in-app support ticket
+            Surface(color = CodeBihinColors.PrimaryBlueLight.copy(alpha = 0.45f), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Option B: Message CodeBihin Support", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Saved directly in CodeBihin Support Inbox. Attached automatically: ${profile.displayName} (${profile.email}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CodeBihinColors.TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = subject,
+                        onValueChange = { subject = it; errorMsg = "" },
+                        label = { Text("Subject") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = message,
+                        onValueChange = { message = it; errorMsg = "" },
+                        label = { Text("Message") },
+                        minLines = 4,
+                        maxLines = 8,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    ErrorBanner(errorMsg)
+                    InfoBanner(successMsg)
+                    Button(
+                        onClick = {
+                            busy = true; errorMsg = ""; successMsg = ""
+                            scope.launch {
+                                runCatching { CodeBihinRepository.createSupportTicket(subject, message) }
+                                    .onSuccess { id ->
+                                        subject = ""; message = ""
+                                        successMsg = "Support ticket submitted (ID: $id)."
+                                        onTicketCreated(id)
+                                    }
+                                    .onFailure { err ->
+                                        errorMsg = err.localizedMessage ?: "Failed to submit ticket."
+                                    }
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && subject.trim().length >= 3 && message.trim().length >= 5,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text(if (busy) "Submitting…" else "Send Message") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SupportHistoryScreen(
+    tickets: List<SupportTicket>,
+    onBack: () -> Unit,
+    onOpenTicket: (SupportTicket) -> Unit
+) {
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("My Support Requests", "${tickets.size} tickets", onBack = onBack) }
+    ) { padding ->
+        if (tickets.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                EmptyPlaceholder(
+                    icon = Icons.AutoMirrored.Filled.HelpOutline,
+                    title = "No support requests yet",
+                    subtitle = "Submit a question from Contact Us and track replies here."
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(tickets, key = { it.ticketId }) { ticket ->
+                    Surface(
+                        color = CodeBihinColors.SurfaceSoft,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenTicket(ticket) }
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(ticket.subject, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                StatusChip(ticket.status.raw)
+                            }
+                            Text(ticket.message, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
+                            Text(formatFullDateTime(ticket.updatedAtMs), style = MaterialTheme.typography.labelSmall, color = CodeBihinColors.TextSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SupportThreadScreen(
+    ticket: SupportTicket,
+    replies: List<TicketReply>,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var replyText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar(ticket.subject, "Status: ${ticket.status.raw}", onBack = onBack) },
+        bottomBar = {
+            if (ticket.status != TicketStatus.CLOSED) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = replyText,
+                        onValueChange = { replyText = it },
+                        placeholder = { Text("Write a follow-up…") },
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledIconButton(
+                        onClick = {
+                            busy = true; errorMsg = ""
+                            scope.launch {
+                                runCatching { CodeBihinRepository.replySupportTicket(ticket.ticketId, replyText) }
+                                    .onSuccess { replyText = "" }
+                                    .onFailure { errorMsg = it.localizedMessage ?: "Reply failed." }
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && replyText.isNotBlank()
+                    ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
+                }
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                ErrorBanner(errorMsg)
+                Surface(color = CodeBihinColors.PrimaryBlueLight, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("You • ${formatFullDateTime(ticket.createdAtMs)}", style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.height(4.dp))
+                        Text(ticket.message, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            items(replies, key = { it.replyId }) { rep ->
+                val isOwner = rep.senderRole == "OWNER"
+                Surface(
+                    color = if (isOwner) CodeBihinColors.SuccessSoft else CodeBihinColors.SurfaceSoft,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            "${if (isOwner) "CodeBihin Support" else "You"} • ${formatFullDateTime(rep.createdAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isOwner) CodeBihinColors.SuccessGreen else CodeBihinColors.TextSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(rep.message, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusChip(status: String) {
+    val (bg, fg) = when (status) {
+        "OPEN" -> CodeBihinColors.PrimaryBlueLight to CodeBihinColors.PrimaryBlueDark
+        "IN_PROGRESS" -> CodeBihinColors.WarningSoft to CodeBihinColors.WarningAmber
+        "RESOLVED" -> CodeBihinColors.SuccessSoft to CodeBihinColors.SuccessGreen
+        else -> CodeBihinColors.SurfaceSoft to CodeBihinColors.TextSecondary
+    }
+    Surface(color = bg, shape = RoundedCornerShape(10.dp)) {
+        Text(status, color = fg, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+    }
+}
+
+@Composable
+fun PrivacyPolicyScreen(onBack: () -> Unit) {
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("Privacy Policy", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("CodeBihin Messaging Privacy Policy", style = MaterialTheme.typography.titleLarge)
+            PolicyParagraph("Identity & Verification", "We use Firebase Authentication and your verified email and mandatory mobile number (E.164 format) to prevent duplicate accounts. Mobile numbers are protected using HMAC-SHA256 hashing and are never exposed in public profiles or contact discovery.")
+            PolicyParagraph("Message Security Disclosure", "Messages are encrypted at the application layer using Google Cloud KMS envelope encryption (AES-256-GCM) before storage in Cloud Firestore. This is NOT end-to-end encryption. CodeBihin's trusted server-side backend processes encrypted messages during authorized delivery and permitted moderation.")
+            PolicyParagraph("Google Drive Data", "Profile pictures and encrypted chat backups are stored solely inside your own personal Google Drive using the narrow drive.file scope. CodeBihin never stores access tokens or backups in the owner's Drive.")
+            PolicyParagraph("Blocking & Administration", "Users can block other users directionally. CodeBihin administration can restrict communication between accounts or block accounts to maintain platform safety, with actions recorded in audit logs.")
+            PolicyParagraph("Contact & Support", "Support inquiries are managed inside CodeBihin via Firestore or by emailing admin@codebihin.in using your own email client. We do not send automated emails via third-party SMTP services.")
+        }
+    }
+}
+
+@Composable
+private fun PolicyParagraph(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = CodeBihinColors.PrimaryBlueDark)
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = CodeBihinColors.TextSecondary)
+    }
+}
+
+@Composable
+fun AboutScreen(onBack: () -> Unit) {
+    Scaffold(
+        containerColor = Color.White,
+        topBar = { SimpleBackTopBar("About CodeBihin", onBack = onBack) }
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Spacer(Modifier.height(24.dp))
+            Surface(color = CodeBihinColors.PrimaryBlue, shape = RoundedCornerShape(22.dp), modifier = Modifier.size(72.dp)) {
+                Box(contentAlignment = Alignment.Center) { CodeBihinLogoBadge(size = 64.dp) }
+            }
+            Text("CodeBihin", style = MaterialTheme.typography.headlineMedium)
+            Text("Official CodeBihin Messaging Platform", style = MaterialTheme.typography.bodyMedium, color = CodeBihinColors.TextSecondary)
+            Spacer(Modifier.height(8.dp))
+            InfoBanner("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Package: in.codebihin.messaging")
+            Text("Official Support: ${BuildConfig.SUPPORT_EMAIL}", style = MaterialTheme.typography.bodySmall)
+            Text("Note: Voice and video calling are intentionally excluded from Release 1.0.", style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
+        }
+    }
+}

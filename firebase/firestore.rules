@@ -1,115 +1,545 @@
 rules_version = '2';
 service cloud.firestore {
- match /databases/{database}/documents {
-  function signedIn(){return request.auth != null;}
-  function isAdmin(){return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)) && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;}
-  function isActiveUser(){return signedIn() && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('disabled', false) != true && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('forceLogout', false) != true));}
-  function isChatMember(chatId){return isActiveUser() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;}
-  match /admins/{uid}{allow read:if signedIn() && (request.auth.uid==uid || isAdmin());allow write:false;}
-  match /users/{uid}{
-   allow read:if isAdmin() || (signedIn() && request.auth.uid==uid);
-   allow create:if isAdmin() || (isActiveUser() && request.auth.uid==uid && request.resource.data.keys().hasOnly(['uid','displayName','email','createdAt','fcmTokens']));
-   allow update:if isAdmin() || (signedIn() && request.auth.uid==uid
-    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid','displayName','email','createdAt','fcmTokens','lastSeen','forceLogout','phone','bio','updatedAt'])
-    && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['forceLogout'])
-      || (resource.data.get('forceLogout', false)==true && request.resource.data.get('forceLogout', false)==false && resource.data.get('disabled', false)!=true)));
-   allow delete:if isAdmin();
-  }
-  match /publicProfiles/{uid}{
-   allow read:if isActiveUser();
-   allow create,update:if isAdmin() || (isActiveUser() && request.auth.uid==uid && request.resource.data.keys().hasOnly(['uid','displayName','bio','createdAt','updatedAt']));
-   allow delete:if isAdmin();
-  }
-  match /chats/{chatId}{
-   allow read:if isAdmin() || (isActiveUser() && request.auth.uid in resource.data.members);
-   allow create:if isActiveUser() && request.auth.uid in request.resource.data.members && request.resource.data.members is list && request.resource.data.members.size()>=2 && request.resource.data.members.size()<=100 && request.resource.data.keys().hasOnly(['members','admins','title','isGroup','createdBy','createdAt','updatedAt','lastMessage']) && (!('admins' in request.resource.data) || (request.resource.data.admins is list && request.auth.uid in request.resource.data.admins));
-   allow update:if (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','lastMessage','updatedAt','disabled','members','admins'])) || (isChatMember(chatId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage','updatedAt'])) || (isChatMember(chatId) && resource.data.isGroup==true && request.auth.uid in resource.data.get('admins', []) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','members','admins','updatedAt']));
-   allow delete:if isAdmin();
-   match /messages/{messageId}{
-    allow read:if isAdmin() || isChatMember(chatId);
-    allow create:if isChatMember(chatId)
-      && request.resource.data.senderId==request.auth.uid
-      && request.resource.data.keys().hasOnly(['senderId','senderName','text','attachmentUrl','replyToId','replyToText','readBy','createdAt'])
-      && request.resource.data.text is string
-      && request.resource.data.text.size()<=4000
-      && request.resource.data.senderName is string
-      && (!('readBy' in request.resource.data) || (request.resource.data.readBy is list && request.resource.data.readBy.size()==0))
-      && request.resource.data.attachmentUrl is string
-      && (request.resource.data.attachmentUrl=='' || request.resource.data.attachmentUrl.matches('https://.*'))
-      && (!('replyToId' in request.resource.data) || request.resource.data.replyToId is string)
-      && (!('replyToText' in request.resource.data) || (request.resource.data.replyToText is string && request.resource.data.replyToText.size()<=300));
-    allow update:if isAdmin() || (isChatMember(chatId)
-      && resource.data.senderId==request.auth.uid
-      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text','editedAt'])
-      && request.resource.data.text is string
-      && request.resource.data.text.size()>0
-      && request.resource.data.text.size()<=4000) || (isChatMember(chatId)
-      && resource.data.senderId!=request.auth.uid
-      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
-      && request.resource.data.readBy is list
-      && request.resource.data.readBy.hasAll(resource.data.get('readBy', []))
-      && request.resource.data.readBy.hasAny([request.auth.uid])
-      && request.resource.data.readBy.size()<=resource.data.get('readBy', []).size()+1);
-    allow delete:if isAdmin() || (isChatMember(chatId) && resource.data.senderId==request.auth.uid);
-   }
-  }
+  match /databases/{database}/documents {
 
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Firebase Project: codebihin-messaging | Firestore Database: nam5
+    //
+    // Security Posture:
+    //   - Default deny at root.
+    //   - Zero reliance on legacy /admins/{uid} collection for authorization;
+    //     ALL owner access strictly requires verified owner email + server-issued
+    //     { owner: true } custom claim via isOwner().
+    //   - All privileged writes, KMS envelope encryption, phone uniqueness
+    //     indexing, account approvals/blocks, contact restrictions, support
+    //     ticket workflows, and audit logging execute EXCLUSIVELY through
+    //     trusted Cloud Functions (Admin SDK).
+    //   - All legacy /chats and /channels paths are strictly read-only for
+    //     clients to eliminate block bypasses, spoofing, and permission gaps.
+    //
+    // --- Core CodeBihin Collections ---
+    //
+    // Collection: users/{uid}
+    //   Fields (PII — private to self and owner ONLY):
+    //     - uid: string (immutable, backend-managed)
+    //     - displayName: string (trimmed >= 2 chars, total <= 80 chars, self-updatable)
+    //     - email: string (immutable, backend-managed)
+    //     - emailVerified: bool (immutable, backend-managed)
+    //     - phoneE164Masked: string (immutable, backend-managed)
+    //     - phoneHash: string (immutable, HMAC-SHA256, backend-managed)
+    //     - phonePacket: string (immutable, prefix bucket, backend-managed)
+    //     - phoneVerified: bool (immutable, backend-managed)
+    //     - phoneOtpRequested: bool (immutable, backend-managed)
+    //     - accountStatus: string enum ['PENDING_APPROVAL','APPROVED','REJECTED','SUSPENDED','BLOCKED'] (immutable, backend-managed)
+    //     - previousAccountStatus: string (immutable, backend-managed)
+    //     - blockReason / suspendReason / rejectionReason: string (immutable, backend-managed)
+    //     - tokensInvalidBeforeMs: int (immutable, backend-managed)
+    //     - fcmTokens: list (immutable, backend-managed via deviceTokens callable)
+    //     - drivePhotoFileId: string (immutable, backend-managed)
+    //     - notificationPreferences: map { messages?: bool, support?: bool, accountStatus?: bool } (self-updatable)
+    //     - online: bool (self-updatable)
+    //     - lastSeenMs: int (0..request.time.toMillis()+60000, self-updatable)
+    //     - lastSeen: timestamp (recent/server timestamp, self-updatable)
+    //     - createdAt: timestamp (immutable, backend-managed)
+    //     - updatedAt: timestamp (recent/server timestamp, self-updatable)
+    //     - legacy fields: disabled, forceLogout, forceLogoutAt, accountDeleted, deletedAt, phone, bio (immutable for clients)
+    //   Access: read by self or owner; create/delete denied; self-update restricted
+    //           to 6 non-privileged fields when not BLOCKED/SUSPENDED/REJECTED/disabled/accountDeleted.
+    //
+    // Collection: publicProfiles/{uid}
+    //   Fields (NO PII — no email, no phone):
+    //     - uid, displayName, drivePhotoFileId, accountStatus, createdAt, updatedAt
+    //   Access: read by owner, self, or approved user (ONLY where accountStatus == 'APPROVED');
+    //           write denied (Admin SDK only).
+    //
+    // Collection: phoneIndex/{phoneHash}
+    //   Access: read, write denied (Admin SDK only).
+    //
+    // Collection: phonePackets/{packet} & /entries/{phoneHash} (& any nested subcollection)
+    //   Access: read, write denied (Admin SDK only).
+    //
+    // Collection: registrationRequests/{uid}
+    //   Access: read by self or owner; write denied (Admin SDK only).
+    //
+    // Collection: conversations/{conversationId} & /messages/{messageId}
+    //   Fields: conversationId, participants (list of 2 UIDs), participantInfo (map),
+    //           type, hasMessages, lastMessageCipher (KMS envelope), lastSenderUid,
+    //           lastMessageAt, lastMessageAtMs, createdAt, updatedAt
+    //   Messages: messageId, conversationId, senderUid, recipientUid, status, readBy,
+    //             deliveredAt, readAt, createdAt, createdAtMs, encryption (KMS envelope)
+    //   Access: read by owner or approved participant; write denied (Admin SDK only).
+    //
+    // Collection: userBlocks/{blockId} (doc ID: blockerUid_blockedUid)
+    //   Access: read by owner or blocker only (NEVER expose to blocked user or others);
+    //           write denied (Admin SDK only).
+    //
+    // Collection: adminAccountBlocks/{uid} & /history/{entryId}
+    //   Access: read by owner only; write denied (Admin SDK only).
+    //
+    // Collection: adminContactRestrictions/{pairId} & /history/{entryId}
+    //   Access: read by owner only; write denied (Admin SDK only).
+    //
+    // Collection: supportTickets/{ticketId} & /replies/{replyId}
+    //   Access: read by owner or ticket owner (uid == auth.uid); write denied (Admin SDK only).
+    //
+    // Collection: systemSettings/{docId}
+    //   Access: read by owner, or signed-in users for docId == 'global' only;
+    //           write denied (Admin SDK only).
+    //
+    // Collection: adminLogs/{logId}
+    //   Access: read by owner only; write denied (immutable, Admin SDK only).
+    //
+    // Collection: deviceTokens/{uid}
+    //   Access: read by self or owner; write denied (Admin SDK only).
+    //
+    // Collection: driveConnections/{uid}
+    //   Access: read by self or owner; write denied (metadata only, no OAuth tokens; Admin SDK only).
+    //
+    // Collection: backupRecords/{recordId}
+    //   Access: read by owner or record owner (uid == auth.uid); write denied (Admin SDK only).
+    //
+    // --- Legacy Collections (Locked Down for Safe Read-Only Compatibility) ---
+    //
+    // Collection: admins/{uid}
+    //   Access: read by self or owner; write denied (NOT used for authorization).
+    //
+    // Collection: chats/{chatId} & /messages/{messageId}
+    //   Access: read by owner or approved member; write denied (all messaging uses
+    //           KMS-encrypted /conversations via Cloud Functions).
+    //
+    // Collection: channels/{channelId} & /posts/{postId}
+    //   Access: read by owner or approved user (public channel or member); write denied.
+    //
+    // Collection: announcements/{id}
+    //   Fields: title (1..140), body (1..4000), createdBy (immutable), createdAt (immutable), updatedAt?
+    //   Access: read by approved users or owner; create/update/delete by owner only.
+    //
+    // Collection: auditLogs/{id}
+    //   Access: read by owner only; write denied (immutable, Admin SDK only).
+    //
+    // ===============================================================
 
-  match /calls/{callId}{
-   function callParticipant(){return signedIn() && (request.auth.uid==resource.data.callerUid || request.auth.uid==resource.data.calleeUid);}
-   allow read:if isAdmin() || (callParticipant() && isActiveUser());
-   allow create:if isActiveUser()
-     && request.resource.data.callerUid==request.auth.uid
-     && request.resource.data.calleeUid is string
-     && request.resource.data.calleeUid in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members
-     && request.auth.uid in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members
-     && request.resource.data.type in ['audio','video']
-     && request.resource.data.status=='ringing'
-     && request.resource.data.keys().hasOnly(['chatId','callerUid','calleeUid','type','status','offerSdp','answerSdp','createdAt','updatedAt']);
-   allow update:if isAdmin() || (isActiveUser() && request.auth.uid==resource.data.callerUid
-     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt','endedAt'])
-     && request.resource.data.status in ['ended','missed']) || (isActiveUser() && request.auth.uid==resource.data.calleeUid
-     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','answerSdp','updatedAt','endedAt'])
-     && request.resource.data.status in ['accepted','rejected','ended']);
-   allow delete:if isAdmin();
-   match /callerCandidates/{candidateId}{
-    allow read:if isAdmin() || (isActiveUser() && (request.auth.uid==get(/databases/$(database)/documents/calls/$(callId)).data.callerUid || request.auth.uid==get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid));
-    allow create:if isActiveUser() && request.resource.data.senderUid==request.auth.uid
-      && request.auth.uid==get(/databases/$(database)/documents/calls/$(callId)).data.callerUid
-      && request.resource.data.keys().hasOnly(['senderUid','candidate','sdpMid','sdpMLineIndex','createdAt']);
-    allow update,delete:if false;
-   }
-   match /calleeCandidates/{candidateId}{
-    allow read:if isAdmin() || (isActiveUser() && (request.auth.uid==get(/databases/$(database)/documents/calls/$(callId)).data.callerUid || request.auth.uid==get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid));
-    allow create:if isActiveUser() && request.resource.data.senderUid==request.auth.uid
-      && request.auth.uid==get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid
-      && request.resource.data.keys().hasOnly(['senderUid','candidate','sdpMid','sdpMLineIndex','createdAt']);
-    allow update,delete:if false;
-   }
+    // ===============================================================
+    // Core Authorization & Relationship Helpers
+    // ===============================================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Strict owner authorization: requires verified owner email + server-issued custom claim.
+    function isOwner() {
+      return signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').lower() == 'priyabrata.care@gmail.com'
+        && request.auth.token.get('owner', false) == true;
+    }
+
+    // Strict admin alias: no secondary Firestore admins/{uid} lookups anywhere.
+    function isAdmin() {
+      return isOwner();
+    }
+
+    function isApprovedUserData(data) {
+      return data.get('accountStatus', '') == 'APPROVED'
+        && data.get('disabled', false) != true
+        && data.get('accountDeleted', false) != true;
+    }
+
+    function isApprovedUser() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && isApprovedUserData(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
+    }
+
+    function sortedPairId(uidA, uidB) {
+      return uidA < uidB ? (uidA + '_' + uidB) : (uidB + '_' + uidA);
+    }
+
+    function blockDocId(blockerUid, blockedUid) {
+      return blockerUid + '_' + blockedUid;
+    }
+
+    function isOwnerRestricted(uidA, uidB) {
+      let pairId = sortedPairId(uidA, uidB);
+      return uidA is string
+        && uidA.size() > 0
+        && uidB is string
+        && uidB.size() > 0
+        && exists(/databases/$(database)/documents/adminContactRestrictions/$(pairId))
+        && get(/databases/$(database)/documents/adminContactRestrictions/$(pairId)).data.get('active', false) == true;
+    }
+
+    function isUserBlocked(blockerUid, blockedUid) {
+      let id = blockDocId(blockerUid, blockedUid);
+      return blockerUid is string
+        && blockerUid.size() > 0
+        && blockedUid is string
+        && blockedUid.size() > 0
+        && exists(/databases/$(database)/documents/userBlocks/$(id))
+        && get(/databases/$(database)/documents/userBlocks/$(id)).data.get('active', false) == true;
+    }
+
+    // True if mutual owner contact restriction is active OR uidB has blocked uidA.
+    function isBlockedOrRestricted(uidA, uidB) {
+      return isOwnerRestricted(uidA, uidB) || isUserBlocked(uidB, uidA);
+    }
+
+    function isConversationParticipant(convId) {
+      return isApprovedUser()
+        && convId is string
+        && convId.size() > 0
+        && exists(/databases/$(database)/documents/conversations/$(convId))
+        && get(/databases/$(database)/documents/conversations/$(convId)).data.get('participants', []) is list
+        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.get('participants', []);
+    }
+
+    function isTicketOwner(ticketId) {
+      return signedIn()
+        && ticketId is string
+        && ticketId.size() > 0
+        && exists(/databases/$(database)/documents/supportTickets/$(ticketId))
+        && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.get('uid', '') == request.auth.uid;
+    }
+
+    function isLegacyChatMember(chatId) {
+      return isApprovedUser()
+        && chatId is string
+        && chatId.size() > 0
+        && exists(/databases/$(database)/documents/chats/$(chatId))
+        && get(/databases/$(database)/documents/chats/$(chatId)).data.get('members', []) is list
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.get('members', []);
+    }
+
+    function channelExists(channelId) {
+      return channelId is string
+        && channelId.size() > 0
+        && exists(/databases/$(database)/documents/channels/$(channelId));
+    }
+
+    function canReadChannelData(data) {
+      return data.get('visibility', '') == 'public'
+        || (data.get('members', []) is list && request.auth.uid in data.get('members', []));
+    }
+
+    // ===============================================================
+    // Schema & Validation Helpers
+    // ===============================================================
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidRecentOrServerTimestamp(ts) {
+      return ts is timestamp
+        && ts >= request.time - duration.value(10, 'm')
+        && ts <= request.time + duration.value(5, 'm');
+    }
+
+    function isValidNotificationPreferences(prefs) {
+      return prefs is map
+        && prefs.keys().hasOnly(['messages', 'support', 'accountStatus'])
+        && (!('messages' in prefs) || prefs.messages is bool)
+        && (!('support' in prefs) || prefs.support is bool)
+        && (!('accountStatus' in prefs) || prefs.accountStatus is bool);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update where writable)
+    // ===============================================================
+
+    // /users/{uid}: self-update restricted strictly to 6 non-privileged fields.
+    function isValidUserSelfUpdate(data, existing) {
+      let allowed = [
+        'displayName',
+        'notificationPreferences',
+        'online',
+        'lastSeenMs',
+        'lastSeen',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(allowed)
+        && (!affected.hasAny(['displayName']) || (
+          'displayName' in data
+          && data.displayName is string
+          && data.displayName.trim().size() >= 2
+          && data.displayName.size() <= 80
+        ))
+        && (!affected.hasAny(['notificationPreferences']) || (
+          'notificationPreferences' in data
+          && isValidNotificationPreferences(data.notificationPreferences)
+        ))
+        && (!affected.hasAny(['online']) || (
+          'online' in data
+          && data.online is bool
+        ))
+        && (!affected.hasAny(['lastSeenMs']) || (
+          'lastSeenMs' in data
+          && data.lastSeenMs is int
+          && data.lastSeenMs >= 0
+          && data.lastSeenMs <= request.time.toMillis() + 60000
+        ))
+        && (!affected.hasAny(['lastSeen']) || (
+          'lastSeen' in data
+          && isValidRecentOrServerTimestamp(data.lastSeen)
+        ))
+        && (!affected.hasAny(['updatedAt']) || (
+          'updatedAt' in data
+          && isValidRecentOrServerTimestamp(data.updatedAt)
+        ));
+    }
+
+    // /announcements/{id} validator (owner-write only).
+    function isValidAnnouncement(data) {
+      return hasOnlyAllowedFields(['title', 'body', 'createdBy', 'createdAt', 'updatedAt'])
+        && hasRequiredFields(['title', 'body', 'createdBy', 'createdAt'])
+        && data.title is string
+        && data.title.trim().size() >= 1
+        && data.title.size() <= 140
+        && data.body is string
+        && data.body.trim().size() >= 1
+        && data.body.size() <= 4000
+        && data.createdBy is string
+        && data.createdBy.size() > 0
+        && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    // ===============================================================
+    // CodeBihin Platform Collections
+    // ===============================================================
+
+    // User profile (contains PII: email, masked phone, phone hash/packet, FCM tokens).
+    // Strictly private to self or owner. All creation/deletion & privileged updates are backend-only.
+    match /users/{uid} {
+      allow read: if isSelf(uid) || isOwner();
+      allow create: if false;
+      allow update: if isSelf(uid)
+        && resource != null
+        && resource.data.get('accountStatus', '') != 'BLOCKED'
+        && resource.data.get('accountStatus', '') != 'SUSPENDED'
+        && resource.data.get('accountStatus', '') != 'REJECTED'
+        && resource.data.get('disabled', false) != true
+        && resource.data.get('accountDeleted', false) != true
+        && isValidUserSelfUpdate(request.resource.data, resource.data);
+      allow delete: if false;
+    }
+
+    // Non-PII public directory profile (maintained solely by backend Admin SDK).
+    // Approved users can only read APPROVED profiles (cannot enumerate pending/blocked/rejected/suspended users).
+    match /publicProfiles/{uid} {
+      allow read: if isOwner()
+        || isSelf(uid)
+        || (isApprovedUser() && resource != null && resource.data.get('accountStatus', '') == 'APPROVED');
+      allow write: if false;
+    }
+
+    // Atomic HMAC-SHA256 phone uniqueness index — 100% backend Admin SDK only.
+    match /phoneIndex/{phoneHash} {
+      allow read, write: if false;
+    }
+
+    // Prefix packet bucket index optimization — 100% backend Admin SDK only.
+    match /phonePackets/{packet} {
+      allow read, write: if false;
+
+      match /entries/{phoneHash} {
+        allow read, write: if false;
+      }
+
+      match /{sub=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Pending/reviewed registration requests (backend-managed).
+    match /registrationRequests/{uid} {
+      allow read: if isSelf(uid) || isOwner();
+      allow write: if false;
+    }
+
+    // Encrypted 1:1 conversations and KMS-wrapped message envelopes.
+    // Zero direct client writes: Cloud Functions enforce blocks, restrictions, & KMS encryption.
+    match /conversations/{conversationId} {
+      allow read: if isOwner()
+        || (
+          isApprovedUser()
+          && resource != null
+          && resource.data.get('participants', []) is list
+          && request.auth.uid in resource.data.get('participants', [])
+        );
+      allow write: if false;
+
+      match /messages/{messageId} {
+        allow read: if isOwner() || isConversationParticipant(conversationId);
+        allow write: if false;
+      }
+    }
+
+    // Directional user blocks. Visible ONLY to the blocker or the owner.
+    // Never expose another user's block list or leak block status to the blocked user.
+    match /userBlocks/{blockId} {
+      allow read: if isOwner()
+        || (signedIn() && resource != null && resource.data.get('blockerUid', '') == request.auth.uid);
+      allow write: if false;
+    }
+
+    // Owner-level account blocks and immutable history (owner-only read, backend-only write).
+    match /adminAccountBlocks/{uid} {
+      allow read: if isOwner();
+      allow write: if false;
+
+      match /history/{entryId} {
+        allow read: if isOwner();
+        allow write: if false;
+      }
+    }
+
+    // Owner-level mutual contact restrictions and history (owner-only read, backend-only write).
+    match /adminContactRestrictions/{pairId} {
+      allow read: if isOwner();
+      allow write: if false;
+
+      match /history/{entryId} {
+        allow read: if isOwner();
+        allow write: if false;
+      }
+    }
+
+    // In-app Firebase support tickets & replies (backend creates/updates statuses).
+    match /supportTickets/{ticketId} {
+      allow read: if isOwner()
+        || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
+      allow write: if false;
+
+      match /replies/{replyId} {
+        allow read: if isOwner() || isTicketOwner(ticketId);
+        allow write: if false;
+      }
+    }
+
+    // Global platform settings (signed-in users may read 'global' only; owner reads any).
+    match /systemSettings/{docId} {
+      allow read: if isOwner() || (signedIn() && docId == 'global');
+      allow write: if false;
+    }
+
+    // Immutable owner audit trail (owner-only read, backend-only write).
+    match /adminLogs/{logId} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+
+    // FCM device tokens (private to self or owner; backend callable writes).
+    match /deviceTokens/{uid} {
+      allow read: if isSelf(uid) || isOwner();
+      allow write: if false;
+    }
+
+    // Google Drive connection metadata only — NO OAuth tokens (private to self or owner).
+    match /driveConnections/{uid} {
+      allow read: if isSelf(uid) || isOwner();
+      allow write: if false;
+    }
+
+    // Encrypted Google Drive backup metadata records (visible to owner or owning user).
+    match /backupRecords/{recordId} {
+      allow read: if isOwner()
+        || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ===============================================================
+    // Legacy Collections (Locked Down Read-Only for Safe Migration)
+    // ===============================================================
+
+    // Legacy admin directory (self or owner read only; NOT used for authorization; backend-only write).
+    match /admins/{uid} {
+      allow read: if isSelf(uid) || isOwner();
+      allow write: if false;
+    }
+
+    // Legacy direct & group chats — READ-ONLY for owner or approved members.
+    // All messaging writes MUST go through KMS-encrypted /conversations Cloud Functions.
+    match /chats/{chatId} {
+      allow read: if isOwner()
+        || (
+          isApprovedUser()
+          && resource != null
+          && resource.data.get('members', []) is list
+          && request.auth.uid in resource.data.get('members', [])
+        );
+      allow write: if false;
+
+      match /messages/{messageId} {
+        allow read: if isOwner() || isLegacyChatMember(chatId);
+        allow write: if false;
+      }
+    }
+
+    // Legacy broadcast channels & posts — READ-ONLY for owner or approved users (public or member).
+    match /channels/{channelId} {
+      allow read: if isOwner()
+        || (isApprovedUser() && resource != null && canReadChannelData(resource.data));
+      allow write: if false;
+
+      match /posts/{postId} {
+        allow read: if isOwner()
+          || (
+            isApprovedUser()
+            && channelExists(channelId)
+            && canReadChannelData(get(/databases/$(database)/documents/channels/$(channelId)).data)
+          );
+        allow write: if false;
+      }
+    }
+
+    // Official announcements (owner-write only; read by approved users or owner).
+    match /announcements/{id} {
+      allow read: if isApprovedUser() || isOwner();
+      allow create: if isOwner()
+        && isValidAnnouncement(request.resource.data)
+        && request.resource.data.get('createdBy', '') == request.auth.uid
+        && isValidRecentOrServerTimestamp(request.resource.data.get('createdAt', null));
+      allow update: if isOwner()
+        && isValidAnnouncement(request.resource.data)
+        && areImmutableFieldsUnchanged(['createdBy', 'createdAt'])
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt'])
+          || ('updatedAt' in request.resource.data && isValidRecentOrServerTimestamp(request.resource.data.updatedAt))
+        );
+      allow delete: if isOwner();
+    }
+
+    // Legacy audit logs (immutable from clients; owner-only read).
+    match /auditLogs/{id} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+
+    // ===============================================================
+    // Default Catch-All Deny
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
   }
-  match /channels/{channelId}{
-   allow read:if isAdmin() || (isActiveUser() && (resource.data.visibility=='public' || request.auth.uid in resource.data.members));
-   allow create:if isActiveUser() && request.resource.data.ownerUid==request.auth.uid
-     && request.resource.data.keys().hasOnly(['name','description','ownerUid','admins','members','visibility','createdAt','updatedAt']);
-   allow update:if isAdmin() || (isActiveUser() && resource.data.ownerUid==request.auth.uid
-     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','description','admins','members','visibility','updatedAt']));
-   allow delete:if isAdmin() || (isActiveUser() && resource.data.ownerUid==request.auth.uid);
-   match /posts/{postId}{
-    allow read:if isAdmin() || (isActiveUser() && get(/databases/$(database)/documents/channels/$(channelId)).data.visibility=='public')
-      || (isActiveUser() && request.auth.uid in get(/databases/$(database)/documents/channels/$(channelId)).data.members);
-    allow create:if isActiveUser()
-      && (get(/databases/$(database)/documents/channels/$(channelId)).data.ownerUid==request.auth.uid
-        || request.auth.uid in get(/databases/$(database)/documents/channels/$(channelId)).data.admins)
-      && request.resource.data.authorUid==request.auth.uid
-      && request.resource.data.keys().hasOnly(['authorUid','text','attachmentUrl','createdAt'])
-      && request.resource.data.text is string && request.resource.data.text.size()<=4000
-      && request.resource.data.attachmentUrl is string
-      && (request.resource.data.attachmentUrl=='' || request.resource.data.attachmentUrl.matches('https://.*'));
-    allow update,delete:if isAdmin() || (isActiveUser() && resource.data.authorUid==request.auth.uid);
-   }
-  }
-  match /announcements/{id}{allow read:if isActiveUser();allow create,update,delete:if isAdmin();}
-  match /auditLogs/{id}{allow read:if isAdmin();allow create:if isAdmin() && request.resource.data.adminUid==request.auth.uid && request.resource.data.keys().hasOnly(['action','targetUid','details','adminUid','adminEmail','createdAt']);allow update,delete:if false;}
-  match /{document=**}{allow read,write:if false;}
- }
 }

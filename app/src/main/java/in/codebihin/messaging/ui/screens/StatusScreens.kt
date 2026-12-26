@@ -1,0 +1,167 @@
+package `in`.codebihin.messaging.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import `in`.codebihin.messaging.ui.theme.CodeBihinColors
+
+@Composable
+private fun AccountStatusScaffold(
+    icon: ImageVector,
+    tint: Color,
+    bgTint: Color,
+    title: String,
+    body: String,
+    detail: String = "",
+    primaryLabel: String? = null,
+    onPrimary: (() -> Unit)? = null,
+    onSignOut: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            color = bgTint,
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier.size(88.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(44.dp))
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            body,
+            style = MaterialTheme.typography.bodyLarge,
+            color = CodeBihinColors.TextSecondary,
+            textAlign = TextAlign.Center
+        )
+        if (detail.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            Surface(color = bgTint, shape = RoundedCornerShape(14.dp)) {
+                Text(
+                    detail,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tint,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        Spacer(Modifier.height(28.dp))
+        if (primaryLabel != null && onPrimary != null) {
+            Button(
+                onClick = onPrimary,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) { Text(primaryLabel) }
+            Spacer(Modifier.height(10.dp))
+        }
+        OutlinedButton(
+            onClick = onSignOut,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("Sign Out") }
+    }
+}
+
+@Composable
+fun ApprovalPendingScreen(
+    email: String,
+    phoneMasked: String,
+    onSignOut: () -> Unit
+) {
+    AccountStatusScaffold(
+        icon = Icons.Filled.HourglassTop,
+        tint = CodeBihinColors.WarningAmber,
+        bgTint = CodeBihinColors.WarningSoft,
+        title = "Owner Approval Pending",
+        body = "Your CodeBihin registration has been submitted and is waiting for owner approval. Messaging access unlocks automatically once approved.",
+        detail = buildString {
+            if (email.isNotBlank()) append("Email: $email")
+            if (phoneMasked.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append("Mobile: $phoneMasked")
+            }
+        },
+        onSignOut = onSignOut
+    )
+}
+
+@Composable
+fun RejectedAccountScreen(reason: String, onContactMail: () -> Unit, onSignOut: () -> Unit) {
+    AccountStatusScaffold(
+        icon = Icons.Filled.Cancel,
+        tint = CodeBihinColors.DangerRed,
+        bgTint = CodeBihinColors.DangerSoft,
+        title = "Registration Not Approved",
+        body = "Your CodeBihin account registration was rejected by administration.",
+        detail = if (reason.isNotBlank()) "Reason: $reason" else "",
+        primaryLabel = "Mail Support (admin@codebihin.in)",
+        onPrimary = onContactMail,
+        onSignOut = onSignOut
+    )
+}
+
+@Composable
+fun SuspendedAccountScreen(reason: String, onContactMail: () -> Unit, onSignOut: () -> Unit) {
+    AccountStatusScaffold(
+        icon = Icons.Filled.PauseCircle,
+        tint = CodeBihinColors.WarningAmber,
+        bgTint = CodeBihinColors.WarningSoft,
+        title = "Account Suspended",
+        body = "Your CodeBihin account is temporarily suspended. Please contact administration for assistance.",
+        detail = if (reason.isNotBlank()) "Reason: $reason" else "",
+        primaryLabel = "Mail Support (admin@codebihin.in)",
+        onPrimary = onContactMail,
+        onSignOut = onSignOut
+    )
+}
+
+@Composable
+fun BlockedAccountScreen(reason: String, onContactMail: () -> Unit, onSignOut: () -> Unit) {
+    AccountStatusScaffold(
+        icon = Icons.Filled.Block,
+        tint = CodeBihinColors.DangerRed,
+        bgTint = CodeBihinColors.DangerSoft,
+        title = "Account Blocked",
+        body = "Your CodeBihin account has been blocked by administration. Contact CodeBihin Support for assistance.",
+        detail = if (reason.isNotBlank()) "Reason: $reason" else "",
+        primaryLabel = "Mail Support (admin@codebihin.in)",
+        onPrimary = onContactMail,
+        onSignOut = onSignOut
+    )
+}
+
+@Composable
+fun MaintenanceScreen(onSignOut: () -> Unit) {
+    AccountStatusScaffold(
+        icon = Icons.Filled.Build,
+        tint = CodeBihinColors.PrimaryBlue,
+        bgTint = CodeBihinColors.PrimaryBlueLight,
+        title = "Maintenance Mode",
+        body = "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly.",
+        onSignOut = onSignOut
+    )
+}

@@ -1,0 +1,291 @@
+package `in`.codebihin.messaging.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import `in`.codebihin.messaging.data.ConversationItem
+import `in`.codebihin.messaging.ui.components.AvatarCircle
+import `in`.codebihin.messaging.ui.components.EmptyPlaceholder
+import `in`.codebihin.messaging.ui.components.ErrorBanner
+import `in`.codebihin.messaging.ui.components.formatTimestamp
+import `in`.codebihin.messaging.ui.theme.CodeBihinColors
+
+@Composable
+fun MainDashboardScreen(
+    conversations: List<ConversationItem>,
+    loading: Boolean,
+    errorMessage: String,
+    messagingEnabled: Boolean,
+    onRefresh: () -> Unit,
+    onOpenConversation: (ConversationItem) -> Unit,
+    onOpenContacts: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filtered = remember(conversations, searchQuery) {
+        if (searchQuery.isBlank()) conversations
+        else conversations.filter {
+            it.peerName.contains(searchQuery, ignoreCase = true) ||
+                it.lastMessagePreview.contains(searchQuery, ignoreCase = true)
+        }
+    }
+
+    Scaffold(
+        containerColor = CodeBihinColors.PrimaryBlue,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = onOpenContacts,
+                containerColor = CodeBihinColors.PrimaryBlue,
+                contentColor = Color.White,
+                shape = CircleShape
+            ) {
+                Icon(Icons.Filled.AddComment, contentDescription = "New conversation")
+            }
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                NavigationBarItem(
+                    selected = true,
+                    onClick = { onRefresh() },
+                    icon = { Icon(Icons.Filled.ChatBubbleOutline, null) },
+                    label = { Text("Chats") }
+                )
+                NavigationBarItem(
+                    selected = false,
+                    onClick = onOpenContacts,
+                    icon = { Icon(Icons.Filled.Contacts, null) },
+                    label = { Text("Contacts") }
+                )
+                NavigationBarItem(
+                    selected = false,
+                    onClick = onOpenSettings,
+                    icon = { Icon(Icons.Filled.Settings, null) },
+                    label = { Text("Settings") }
+                )
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = padding.calculateBottomPadding())
+                .background(CodeBihinColors.PrimaryBlue)
+        ) {
+            // Clean blue header matching image_2.png mockup
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            "CODEBIHIN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Chats",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = Color.White
+                        )
+                    }
+                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
+                        Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color.White)
+                    }
+                }
+                if (searchOpen) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search conversations…") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White,
+                            unfocusedContainerColor = Color.White,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Rounded white list sheet
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                color = Color.White,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${filtered.size} Chats",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = onRefresh) {
+                            Text("Refresh", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (!messagingEnabled) {
+                        Surface(
+                            color = CodeBihinColors.WarningSoft,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                "Messaging is temporarily paused by administration.",
+                                color = CodeBihinColors.WarningAmber,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    ErrorBanner(errorMessage, modifier = Modifier.padding(horizontal = 16.dp))
+
+                    when {
+                        loading && conversations.isEmpty() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = CodeBihinColors.PrimaryBlue)
+                            }
+                        }
+                        filtered.isEmpty() -> {
+                            EmptyPlaceholder(
+                                icon = Icons.Filled.ChatBubbleOutline,
+                                title = if (searchQuery.isBlank()) "No conversations yet" else "No matching chats",
+                                subtitle = "Tap Contacts to find registered CodeBihin users and start messaging.",
+                                actionLabel = "Open Contacts",
+                                onAction = onOpenContacts
+                            )
+                        }
+                        else -> {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                items(filtered, key = { it.conversationId }) { item ->
+                                    ConversationRow(item = item, onClick = { onOpenConversation(item) })
+                                    HorizontalDivider(
+                                        color = CodeBihinColors.BorderLight.copy(alpha = 0.6f),
+                                        modifier = Modifier.padding(start = 82.dp, end = 16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationRow(item: ConversationItem, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AvatarCircle(name = item.peerName, size = 50.dp, online = item.peerOnline && !item.restricted)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.peerName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (item.restricted || item.blockedByMe) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = "Restricted",
+                        tint = CodeBihinColors.DangerRed,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = when {
+                    item.restricted -> "Communication restricted"
+                    item.blockedByMe -> "You blocked this user"
+                    item.lastMessagePreview.isNotBlank() -> item.lastMessagePreview
+                    else -> "Tap to start messaging"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (item.restricted) CodeBihinColors.DangerRed else CodeBihinColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                formatTimestamp(item.lastMessageAtMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = CodeBihinColors.TextSecondary
+            )
+            Spacer(Modifier.height(6.dp))
+            if (item.unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 22.dp, minHeight = 22.dp)
+                        .clip(CircleShape)
+                        .background(CodeBihinColors.UnreadBadge)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        item.unreadCount.toString(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}

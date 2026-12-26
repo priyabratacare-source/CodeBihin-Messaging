@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CodeBihin</string>
+    <string name="app_tagline">Official CodeBihin Messaging Platform</string>
+    <string name="support_email">admin@codebihin.in</string>
+</resources>

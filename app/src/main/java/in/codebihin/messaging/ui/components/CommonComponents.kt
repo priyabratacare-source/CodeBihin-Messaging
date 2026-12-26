@@ -1,0 +1,249 @@
+package `in`.codebihin.messaging.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import `in`.codebihin.messaging.ui.theme.CodeBihinColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun CodeBihinLogoBadge(size: Dp = 44.dp) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Filled.ChatBubbleOutline,
+            contentDescription = "CodeBihin",
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.56f)
+        )
+    }
+}
+
+@Composable
+fun AvatarCircle(
+    name: String,
+    size: Dp = 48.dp,
+    online: Boolean = false,
+    backgroundColor: Color = CodeBihinColors.PrimaryBlueLight,
+    contentColor: Color = CodeBihinColors.PrimaryBlueDark
+) {
+    val initial = name.trim().take(1).uppercase(Locale.getDefault()).ifEmpty { "C" }
+    Box(modifier = Modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(backgroundColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initial,
+                color = contentColor,
+                style = if (size >= 56.dp) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        if (online) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(13.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(CodeBihinColors.SuccessGreen)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SimpleBackTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.White,
+            titleContentColor = CodeBihinColors.TextPrimary,
+            navigationIconContentColor = CodeBihinColors.TextPrimary,
+            actionIconContentColor = CodeBihinColors.TextPrimary
+        ),
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        },
+        title = {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CodeBihinColors.TextSecondary
+                    )
+                }
+            }
+        },
+        actions = actions
+    )
+}
+
+@Composable
+fun ErrorBanner(message: String, modifier: Modifier = Modifier) {
+    if (message.isBlank()) return
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = CodeBihinColors.DangerSoft,
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = CodeBihinColors.DangerRed,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = CodeBihinColors.DangerRed
+            )
+        }
+    }
+}
+
+@Composable
+fun InfoBanner(message: String, modifier: Modifier = Modifier) {
+    if (message.isBlank()) return
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = CodeBihinColors.PrimaryBlueLight,
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Text(
+            text = message,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = CodeBihinColors.PrimaryBlueDark
+        )
+    }
+}
+
+@Composable
+fun EmptyPlaceholder(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(CodeBihinColors.PrimaryBlueLight),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = CodeBihinColors.PrimaryBlue, modifier = Modifier.size(30.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = CodeBihinColors.TextSecondary,
+            textAlign = TextAlign.Center
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+fun LoadingScreen(label: String = "Loading CodeBihin…") {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = CodeBihinColors.PrimaryBlue)
+            Spacer(Modifier.height(14.dp))
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = CodeBihinColors.TextSecondary)
+        }
+    }
+}
+
+fun formatTimestamp(ms: Long): String {
+    if (ms <= 0L) return ""
+    val now = Date()
+    val date = Date(ms)
+    val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(now) ==
+        SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(date)
+    return if (sameDay) {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+    } else {
+        SimpleDateFormat("d MMM", Locale.getDefault()).format(date)
+    }
+}
+
+fun formatFullDateTime(ms: Long): String {
+    if (ms <= 0L) return "—"
+    return SimpleDateFormat("d MMM yyyy, h:mm a", Locale.getDefault()).format(Date(ms))
+}
+
+fun formatBytes(bytes: Long): String {
+    return when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
+        else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+    }
+}

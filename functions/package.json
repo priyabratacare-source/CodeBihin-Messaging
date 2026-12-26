@@ -1,13 +1,17 @@
 {
   "name": "codebihin-messaging-functions",
   "private": true,
-  "engines": { "node": "20" },
+  "engines": {
+    "node": "20"
+  },
   "main": "index.js",
   "scripts": {
-    "lint": "node --check index.js",
-    "deploy": "firebase deploy --only functions"
+    "lint": "node --check index.js && node --check src/security.js && node --check src/kmsCrypto.js && node --check src/authRegistration.js && node --check src/blocking.js && node --check src/messaging.js && node --check src/support.js && node --check src/adminOps.js && node --check scripts/set-owner-claim.js",
+    "deploy": "firebase deploy --only functions",
+    "set-owner-claim": "node scripts/set-owner-claim.js"
   },
   "dependencies": {
+    "@google-cloud/kms": "^4.3.0",
     "firebase-admin": "^13.0.2",
     "firebase-functions": "^6.3.2"
   }
