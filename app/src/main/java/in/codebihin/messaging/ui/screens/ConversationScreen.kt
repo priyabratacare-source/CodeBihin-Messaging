@@ -273,7 +273,7 @@ fun ConversationScreen(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        "Protected with server-side Cloud KMS encryption (not E2EE). Trusted backend processes messages for delivery.",
+                        "Protected over HTTPS with Firestore participant authorization (not E2EE). Upgrade to Blaze + Cloud KMS to enable server-side envelope encryption.",
                         style = MaterialTheme.typography.labelSmall,
                         color = CodeBihinColors.PrimaryBlueDark
                     )

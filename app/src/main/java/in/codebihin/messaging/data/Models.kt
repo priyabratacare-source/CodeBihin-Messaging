@@ -44,6 +44,8 @@ data class UserProfile(
     val blockReason: String = "",
     val suspendReason: String = "",
     val rejectionReason: String = "",
+    val forceLogout: Boolean = false,
+    val disabled: Boolean = false,
     val online: Boolean = false,
     val createdAtMs: Long = 0L,
     val notificationPreferences: NotificationPreferences = NotificationPreferences()
@@ -54,6 +56,16 @@ data class SystemSettings(
     val registrationEnabled: Boolean = true,
     val messagingEnabled: Boolean = true,
     val maintenanceMode: Boolean = false
+)
+
+data class OwnerNotification(
+    val id: String,
+    val title: String,
+    val body: String,
+    val targetType: String = "ALL",
+    val targetUid: String = "",
+    val priority: String = "normal",
+    val sentAtMs: Long = 0L
 )
 
 data class ConversationItem(
@@ -135,6 +147,7 @@ data class BackupRecord(
 sealed class AppDestination {
     data object Chats : AppDestination()
     data object Contacts : AppDestination()
+    data object Notifications : AppDestination()
     data object Settings : AppDestination()
     data class Conversation(
         val conversationId: String,

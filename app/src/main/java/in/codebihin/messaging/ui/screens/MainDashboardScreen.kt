@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -36,9 +37,11 @@ fun MainDashboardScreen(
     loading: Boolean,
     errorMessage: String,
     messagingEnabled: Boolean,
+    notificationCount: Int = 0,
     onRefresh: () -> Unit,
     onOpenConversation: (ConversationItem) -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenNotifications: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     var searchOpen by remember { mutableStateOf(false) }
@@ -80,6 +83,18 @@ fun MainDashboardScreen(
                 )
                 NavigationBarItem(
                     selected = false,
+                    onClick = onOpenNotifications,
+                    icon = {
+                        BadgedBox(badge = {
+                            if (notificationCount > 0) Badge { Text(notificationCount.coerceAtMost(99).toString()) }
+                        }) {
+                            Icon(Icons.Filled.Notifications, null)
+                        }
+                    },
+                    label = { Text("Alerts") }
+                )
+                NavigationBarItem(
+                    selected = false,
                     onClick = onOpenSettings,
                     icon = { Icon(Icons.Filled.Settings, null) },
                     label = { Text("Settings") }
@@ -93,7 +108,6 @@ fun MainDashboardScreen(
                 .padding(bottom = padding.calculateBottomPadding())
                 .background(CodeBihinColors.PrimaryBlue)
         ) {
-            // Clean blue header matching image_2.png mockup
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -118,8 +132,17 @@ fun MainDashboardScreen(
                             color = Color.White
                         )
                     }
-                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color.White)
+                    Row {
+                        IconButton(onClick = onOpenNotifications) {
+                            BadgedBox(badge = {
+                                if (notificationCount > 0) Badge { Text(notificationCount.coerceAtMost(99).toString()) }
+                            }) {
+                                Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = Color.White)
+                            }
+                        }
+                        IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
+                            Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color.White)
+                        }
                     }
                 }
                 if (searchOpen) {
@@ -141,7 +164,6 @@ fun MainDashboardScreen(
                 }
             }
 
-            // Rounded white list sheet
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()

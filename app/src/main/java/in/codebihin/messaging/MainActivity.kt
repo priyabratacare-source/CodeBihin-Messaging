@@ -3,6 +3,7 @@ package `in`.codebihin.messaging
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,18 +15,22 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import `in`.codebihin.messaging.data.*
 import `in`.codebihin.messaging.ui.components.LoadingScreen
 import `in`.codebihin.messaging.ui.screens.*
 import `in`.codebihin.messaging.ui.theme.CodeBihinTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Result read dynamically from system NotificationManagerCompat */ }
+    ) { /* Result read dynamically from NotificationManagerCompat */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,7 +40,8 @@ class MainActivity : ComponentActivity() {
             CodeBihinTheme {
                 CodeBihinApp(
                     onRequestSystemNotifications = ::requestNotificationPermission,
-                    onMailSupport = ::openSupportEmailIntent
+                    onMailSupport = ::openSupportEmailIntent,
+                    onPostLocalNotification = ::showLocalOwnerNotification
                 )
             }
         }
@@ -43,20 +49,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Mark user online best-effort when foregrounded (if signed in)
         if (CodeBihinRepository.currentUser != null) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                CodeBihinRepository.setPresence(true)
-            }
+            CoroutineScope(Dispatchers.IO).launch { CodeBihinRepository.setPresence(true) }
         }
     }
 
     override fun onStop() {
         super.onStop()
         if (CodeBihinRepository.currentUser != null) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                CodeBihinRepository.setPresence(false)
-            }
+            CoroutineScope(Dispatchers.IO).launch { CodeBihinRepository.setPresence(false) }
         }
     }
 
@@ -64,10 +65,10 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 "codebihin_messages",
-                "CodeBihin Messages & Support",
+                "CodeBihin Messages & Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Privacy-safe alerts for new messages and support updates"
+                description = "Alerts for new messages, support replies, and owner notifications"
                 enableVibration(true)
                 setShowBadge(true)
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
@@ -75,6 +76,35 @@ class MainActivity : ComponentActivity() {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                 .createNotificationChannel(channel)
         }
+    }
+
+    private fun showLocalOwnerNotification(notif: OwnerNotification) {
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
+        val openApp = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            notif.id.hashCode(),
+            openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val priority = if (notif.priority.equals("high", ignoreCase = true)) {
+            NotificationCompat.PRIORITY_HIGH
+        } else {
+            NotificationCompat.PRIORITY_DEFAULT
+        }
+        val built = NotificationCompat.Builder(this, "codebihin_messages")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(notif.title)
+            .setContentText(notif.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(notif.body))
+            .setPriority(priority)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(notif.id.hashCode(), built)
     }
 
     private fun requestNotificationPermission() {
@@ -103,9 +133,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CodeBihinApp(
     onRequestSystemNotifications: () -> Unit,
-    onMailSupport: () -> Unit
+    onMailSupport: () -> Unit,
+    onPostLocalNotification: (OwnerNotification) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("codebihin_state", Context.MODE_PRIVATE) }
 
     var showSplash by remember { mutableStateOf(true) }
     var firebaseUser by remember { mutableStateOf(CodeBihinRepository.currentUser) }
@@ -114,8 +147,22 @@ private fun CodeBihinApp(
     var settings by remember { mutableStateOf(SystemSettings()) }
     var showPreAuthPrivacy by remember { mutableStateOf(false) }
 
+    // Persisted status screen when auto-logged out due to SUSPENDED or BLOCKED
+    var forcedStatusScreen by remember {
+        mutableStateOf(prefs.getString("forced_status", "") ?: "")
+    }
+    var forcedStatusReason by remember {
+        mutableStateOf(prefs.getString("forced_reason", "") ?: "")
+    }
+
+    fun clearForcedStatus() {
+        forcedStatusScreen = ""
+        forcedStatusReason = ""
+        prefs.edit().remove("forced_status").remove("forced_reason").apply()
+    }
+
     LaunchedEffect(Unit) {
-        delay(850)
+        delay(800)
         showSplash = false
     }
 
@@ -126,6 +173,7 @@ private fun CodeBihinApp(
                 profile = null
                 profileLoaded = false
             } else {
+                // Clear previous cached screen briefly until fresh Firestore profile loads
                 CodeBihinRepository.syncDeviceToken()
             }
         }
@@ -144,6 +192,35 @@ private fun CodeBihinApp(
             val reg = CodeBihinRepository.listenUserProfile(uid) { updated ->
                 profile = updated
                 profileLoaded = true
+
+                // Instant auto-logout when owner Suspends, Blocks, or Force-Logouts an active session!
+                if (updated != null) {
+                    when {
+                        updated.accountStatus == AccountStatus.BLOCKED || updated.disabled -> {
+                            val r = updated.blockReason
+                            prefs.edit().putString("forced_status", "BLOCKED").putString("forced_reason", r).apply()
+                            forcedStatusScreen = "BLOCKED"
+                            forcedStatusReason = r
+                            CodeBihinRepository.signOut()
+                        }
+                        updated.accountStatus == AccountStatus.SUSPENDED -> {
+                            val r = updated.suspendReason
+                            prefs.edit().putString("forced_status", "SUSPENDED").putString("forced_reason", r).apply()
+                            forcedStatusScreen = "SUSPENDED"
+                            forcedStatusReason = r
+                            CodeBihinRepository.signOut()
+                        }
+                        updated.forceLogout -> {
+                            scope.launch {
+                                CodeBihinRepository.clearForceLogoutFlag(uid)
+                                CodeBihinRepository.signOut()
+                            }
+                        }
+                        else -> {
+                            if (forcedStatusScreen.isNotEmpty()) clearForcedStatus()
+                        }
+                    }
+                }
             }
             onDispose { reg.remove() }
         }
@@ -154,9 +231,32 @@ private fun CodeBihinApp(
         return
     }
 
-    // Signed out
+    val signOutAction: () -> Unit = {
+        clearForcedStatus()
+        CodeBihinRepository.signOut()
+    }
+
+    // If auto-logged out due to SUSPENDED or BLOCKED, show exact status screen even when signed out
     val user = firebaseUser
     if (user == null) {
+        when (forcedStatusScreen) {
+            "BLOCKED" -> {
+                BlockedAccountScreen(
+                    reason = forcedStatusReason,
+                    onContactMail = onMailSupport,
+                    onSignOut = { clearForcedStatus() }
+                )
+                return
+            }
+            "SUSPENDED" -> {
+                SuspendedAccountScreen(
+                    reason = forcedStatusReason,
+                    onContactMail = onMailSupport,
+                    onSignOut = { clearForcedStatus() }
+                )
+                return
+            }
+        }
         if (showPreAuthPrivacy) {
             BackHandler { showPreAuthPrivacy = false }
             PrivacyPolicyScreen(onBack = { showPreAuthPrivacy = false })
@@ -166,29 +266,22 @@ private fun CodeBihinApp(
         return
     }
 
-    // Wait for initial profile snapshot
     if (!profileLoaded) {
         LoadingScreen("Loading your account…")
         return
     }
 
     val currentEmail = user.email.orEmpty()
-    val signOutAction: () -> Unit = { CodeBihinRepository.signOut() }
-
-    // Email verification gate for password accounts
     val isGoogleProvider = user.providerData.any { it.providerId == "google.com" }
     if (!isGoogleProvider && !user.isEmailVerified) {
         EmailVerificationScreen(
             email = currentEmail,
-            onVerified = {
-                scope.launch { firebaseUser = CodeBihinRepository.reloadUser() }
-            },
+            onVerified = { scope.launch { firebaseUser = CodeBihinRepository.reloadUser() } },
             onSignOut = signOutAction
         )
         return
     }
 
-    // Mandatory profile + mobile number collection if not yet submitted
     val currentProfile = profile
     if (currentProfile == null || currentProfile.phoneE164Masked.isBlank()) {
         MobileVerificationScreen(
@@ -200,7 +293,6 @@ private fun CodeBihinApp(
         return
     }
 
-    // Enforce account status gates before granting messaging access
     when (currentProfile.accountStatus) {
         AccountStatus.BLOCKED -> {
             BlockedAccountScreen(
@@ -242,7 +334,7 @@ private fun CodeBihinApp(
         return
     }
 
-    // Approved user navigation stack
+    // Approved user navigation stack + real-time Owner Notifications listener
     var destination by remember { mutableStateOf<AppDestination>(AppDestination.Chats) }
     var conversations by remember { mutableStateOf<List<ConversationItem>>(emptyList()) }
     var convLoading by remember { mutableStateOf(true) }
@@ -252,6 +344,7 @@ private fun CodeBihinApp(
     var activeReplies by remember { mutableStateOf<List<TicketReply>>(emptyList()) }
     var driveInfo by remember { mutableStateOf(DriveConnectionInfo()) }
     var backups by remember { mutableStateOf<List<BackupRecord>>(emptyList()) }
+    var ownerNotifications by remember { mutableStateOf<List<OwnerNotification>>(emptyList()) }
 
     fun refreshConversations() {
         scope.launch {
@@ -278,11 +371,27 @@ private fun CodeBihinApp(
         val ticketReg = CodeBihinRepository.listenSupportTickets(currentProfile.uid) { tickets = it }
         val driveReg = CodeBihinRepository.listenDriveConnection(currentProfile.uid) { driveInfo = it }
         val backupReg = CodeBihinRepository.listenBackupRecords(currentProfile.uid) { backups = it }
+        val notifReg = CodeBihinRepository.listenOwnerNotifications(currentProfile.uid) { list ->
+            ownerNotifications = list
+            val seen = prefs.getStringSet("seen_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+            var changed = false
+            list.forEach { n ->
+                if (n.id !in seen) {
+                    if (currentProfile.notificationPreferences.accountStatus) {
+                        onPostLocalNotification(n)
+                    }
+                    seen.add(n.id)
+                    changed = true
+                }
+            }
+            if (changed) prefs.edit().putStringSet("seen_notif_ids", seen).apply()
+        }
         onDispose {
             blockReg.remove()
             ticketReg.remove()
             driveReg.remove()
             backupReg.remove()
+            notifReg.remove()
         }
     }
 
@@ -297,12 +406,12 @@ private fun CodeBihinApp(
         }
     }
 
-    // Back navigation
     if (destination != AppDestination.Chats) {
         BackHandler {
             destination = when (destination) {
                 is AppDestination.Conversation,
                 AppDestination.Contacts,
+                AppDestination.Notifications,
                 AppDestination.Settings -> AppDestination.Chats
                 is AppDestination.SupportThread -> AppDestination.SupportHistory
                 AppDestination.Profile,
@@ -324,6 +433,7 @@ private fun CodeBihinApp(
             loading = convLoading,
             errorMessage = convError,
             messagingEnabled = settings.messagingEnabled,
+            notificationCount = ownerNotifications.size,
             onRefresh = ::refreshConversations,
             onOpenConversation = { item ->
                 destination = AppDestination.Conversation(
@@ -334,7 +444,13 @@ private fun CodeBihinApp(
                 )
             },
             onOpenContacts = { destination = AppDestination.Contacts },
+            onOpenNotifications = { destination = AppDestination.Notifications },
             onOpenSettings = { destination = AppDestination.Settings }
+        )
+
+        AppDestination.Notifications -> NotificationsScreen(
+            notifications = ownerNotifications,
+            onBack = { destination = AppDestination.Chats }
         )
 
         AppDestination.Contacts -> ContactsScreen(
@@ -372,22 +488,13 @@ private fun CodeBihinApp(
             onSignOut = signOutAction
         )
 
-        AppDestination.Profile -> ProfileScreen(
-            profile = currentProfile,
-            onBack = { destination = AppDestination.Settings }
-        )
-
-        AppDestination.BlockedUsers -> BlockedUsersScreen(
-            blockedUsers = blockedUsers,
-            onBack = { destination = AppDestination.Settings }
-        )
-
+        AppDestination.Profile -> ProfileScreen(profile = currentProfile, onBack = { destination = AppDestination.Settings })
+        AppDestination.BlockedUsers -> BlockedUsersScreen(blockedUsers = blockedUsers, onBack = { destination = AppDestination.Settings })
         AppDestination.NotificationSettings -> NotificationSettingsScreen(
             prefs = currentProfile.notificationPreferences,
             onRequestSystemNotifications = onRequestSystemNotifications,
             onBack = { destination = AppDestination.Settings }
         )
-
         AppDestination.ChatBackup -> ChatBackupScreen(
             uid = currentProfile.uid,
             email = currentProfile.email,
@@ -396,25 +503,17 @@ private fun CodeBihinApp(
             conversations = conversations,
             onBack = { destination = AppDestination.Settings }
         )
-
-        AppDestination.ContactUs -> ContactUsScreen(
-            profile = currentProfile,
-            onBack = { destination = AppDestination.Settings },
-            onTicketCreated = { /* stay and show confirmation, user can open Support History */ }
-        )
-
+        AppDestination.ContactUs -> ContactUsScreen(profile = currentProfile, onBack = { destination = AppDestination.Settings }, onTicketCreated = {})
         AppDestination.SupportHistory -> SupportHistoryScreen(
             tickets = tickets,
             onBack = { destination = AppDestination.Settings },
             onOpenTicket = { ticket -> destination = AppDestination.SupportThread(ticket) }
         )
-
         is AppDestination.SupportThread -> SupportThreadScreen(
             ticket = tickets.firstOrNull { it.ticketId == dest.ticket.ticketId } ?: dest.ticket,
             replies = activeReplies,
             onBack = { destination = AppDestination.SupportHistory }
         )
-
         AppDestination.PrivacyPolicy -> PrivacyPolicyScreen(onBack = { destination = AppDestination.Settings })
         AppDestination.About -> AboutScreen(onBack = { destination = AppDestination.Settings })
     }

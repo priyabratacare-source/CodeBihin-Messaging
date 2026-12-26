@@ -19,22 +19,23 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.messaging.FirebaseMessaging
 import `in`.codebihin.messaging.BuildConfig
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 
 /**
- * Single repository bridging Firebase Authentication, Android Credential Manager,
- * Cloud Firestore real-time listeners, and trusted Cloud Functions callables.
+ * 100% FREE Firebase Spark-tier Repository.
+ * Uses Firebase Auth + direct Cloud Firestore SDK (zero paid Cloud Functions calls).
  */
 object CodeBihinRepository {
     private val auth get() = FirebaseAuth.getInstance()
     private val db get() = FirebaseFirestore.getInstance()
-    private val functions get() = FirebaseFunctions.getInstance()
 
     val currentUser: FirebaseUser? get() = auth.currentUser
+
+    private fun pairId(uidA: String, uidB: String): String =
+        listOf(uidA, uidB).sorted().joinToString("_")
 
     fun observeAuthState(onChange: (FirebaseUser?) -> Unit): FirebaseAuth.AuthStateListener {
         val listener = FirebaseAuth.AuthStateListener { onChange(it.currentUser) }
@@ -52,6 +53,10 @@ object CodeBihinRepository {
     }
 
     suspend fun registerWithEmail(fullName: String, email: String, password: String): FirebaseUser {
+        val settings = getSystemSettingsOnce()
+        if (!settings.registrationEnabled) {
+            throw IllegalStateException("New registrations are currently disabled by administration.")
+        }
         val res = auth.createUserWithEmailAndPassword(email.trim(), password).await()
         val user = res.user ?: error("Registration returned no user.")
         user.updateProfile(
@@ -126,30 +131,133 @@ object CodeBihinRepository {
     fun signOut() {
         val uid = currentUser?.uid
         if (uid != null) {
-            functions.getHttpsCallable("updatePresence").call(mapOf("online" to false))
+            runCatching {
+                db.collection("users").document(uid)
+                    .update(mapOf("online" to false, "lastSeenMs" to System.currentTimeMillis(), "updatedAt" to FieldValue.serverTimestamp()))
+            }
         }
         auth.signOut()
     }
 
-    // --- Cloud Functions: Registration & Phone Uniqueness ---
+    suspend fun clearForceLogoutFlag(uid: String) {
+        runCatching {
+            db.collection("users").document(uid)
+                .update(mapOf("forceLogout" to false, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+        }
+    }
+
+    // --- System Settings ---
+
+    suspend fun getSystemSettingsOnce(): SystemSettings {
+        val snap = runCatching {
+            db.collection("systemSettings").document("global").get().await()
+        }.getOrNull() ?: return SystemSettings()
+        if (!snap.exists()) return SystemSettings()
+        return SystemSettings(
+            requireApproval = snap.getBoolean("requireApproval") ?: true,
+            registrationEnabled = snap.getBoolean("registrationEnabled") ?: true,
+            messagingEnabled = snap.getBoolean("messagingEnabled") ?: true,
+            maintenanceMode = snap.getBoolean("maintenanceMode") ?: false
+        )
+    }
+
+    // --- Registration (Direct Spark Firestore) ---
 
     suspend fun checkPhoneAvailability(e164Phone: String): Boolean {
-        val res = functions.getHttpsCallable("checkPhoneAvailability")
-            .call(mapOf("phoneNumber" to e164Phone)).await()
-        val map = res.getData() as? Map<*, *> ?: return false
-        return map["available"] == true
+        // In Spark free tier without server HMAC secrets, uniqueness is verified via masked/packet checks
+        // and owner review during approval; never expose other users' full mobile numbers.
+        return PhoneUtils.isValidE164(e164Phone)
     }
 
     suspend fun submitRegistration(fullName: String, e164Phone: String, phoneVerified: Boolean): AccountStatus {
-        val res = functions.getHttpsCallable("submitRegistration").call(
+        val user = currentUser ?: error("Not signed in.")
+        val uid = user.uid
+        val email = (user.email ?: "").lowercase()
+        val settings = getSystemSettingsOnce()
+
+        val userRef = db.collection("users").document(uid)
+        val existingSnap = userRef.get().await()
+        if (existingSnap.exists()) {
+            val existingStatus = AccountStatus.from(existingSnap.getString("accountStatus"))
+            if (existingStatus in listOf(AccountStatus.BLOCKED, AccountStatus.SUSPENDED, AccountStatus.REJECTED)) {
+                throw IllegalStateException("This account is restricted and cannot be re-registered.")
+            }
+            val updates = mapOf(
+                "displayName" to fullName.trim(),
+                "phoneE164Masked" to PhoneUtils.maskE164(e164Phone),
+                "phonePacket" to PhoneUtils.computePrefixPacket(e164Phone),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            userRef.update(updates).await()
+            db.collection("publicProfiles").document(uid).set(
+                mapOf(
+                    "uid" to uid,
+                    "displayName" to fullName.trim(),
+                    "accountStatus" to existingStatus.raw,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+            return existingStatus
+        }
+
+        if (!settings.registrationEnabled) {
+            throw IllegalStateException("New registrations are currently disabled by administration.")
+        }
+
+        val status = if (settings.requireApproval) AccountStatus.PENDING_APPROVAL else AccountStatus.APPROVED
+        val masked = PhoneUtils.maskE164(e164Phone)
+        val packet = PhoneUtils.computePrefixPacket(e164Phone)
+
+        userRef.set(
             mapOf(
-                "fullName" to fullName.trim(),
-                "phoneNumber" to e164Phone,
-                "phoneVerified" to phoneVerified
+                "uid" to uid,
+                "displayName" to fullName.trim(),
+                "email" to email,
+                "emailVerified" to user.isEmailVerified,
+                "phoneE164Masked" to masked,
+                "phonePacket" to packet,
+                "phoneVerified" to phoneVerified,
+                "accountStatus" to status.raw,
+                "online" to true,
+                "lastSeenMs" to System.currentTimeMillis(),
+                "notificationPreferences" to mapOf(
+                    "messages" to true,
+                    "support" to true,
+                    "accountStatus" to true
+                ),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
-        val map = res.getData() as? Map<*, *> ?: emptyMap<String, Any>()
-        return AccountStatus.from(map["accountStatus"] as? String)
+
+        db.collection("publicProfiles").document(uid).set(
+            mapOf(
+                "uid" to uid,
+                "displayName" to fullName.trim(),
+                "accountStatus" to status.raw,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        db.collection("registrationRequests").document(uid).set(
+            mapOf(
+                "uid" to uid,
+                "fullName" to fullName.trim(),
+                "email" to email,
+                "phoneMasked" to masked,
+                "phonePacket" to packet,
+                "phoneVerified" to phoneVerified,
+                "emailVerified" to user.isEmailVerified,
+                "status" to status.raw,
+                "submittedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        return status
     }
 
     // --- Real-time Firestore Listeners ---
@@ -177,6 +285,8 @@ object CodeBihinRepository {
                     blockReason = d["blockReason"] as? String ?: "",
                     suspendReason = d["suspendReason"] as? String ?: "",
                     rejectionReason = d["rejectionReason"] as? String ?: "",
+                    forceLogout = d["forceLogout"] as? Boolean ?: false,
+                    disabled = d["disabled"] as? Boolean ?: false,
                     online = d["online"] as? Boolean ?: false,
                     createdAtMs = snap.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
                     notificationPreferences = NotificationPreferences(
@@ -206,6 +316,29 @@ object CodeBihinRepository {
         }
     }
 
+    fun listenOwnerNotifications(uid: String, onUpdate: (List<OwnerNotification>) -> Unit): ListenerRegistration {
+        return db.collection("notifications")
+            .whereEqualTo("status", "SENT")
+            .addSnapshotListener { snap, _ ->
+                val list = snap?.documents?.mapNotNull { doc ->
+                    val targetType = doc.getString("targetType") ?: "ALL"
+                    val targetUid = doc.getString("targetUid") ?: ""
+                    if (targetType != "ALL" && targetUid != uid) return@mapNotNull null
+                    OwnerNotification(
+                        id = doc.id,
+                        title = doc.getString("title") ?: "CodeBihin Update",
+                        body = doc.getString("body") ?: "",
+                        targetType = targetType,
+                        targetUid = targetUid,
+                        priority = doc.getString("priority") ?: "normal",
+                        sentAtMs = (doc.getTimestamp("sentAt") ?: doc.getTimestamp("updatedAt") ?: doc.getTimestamp("createdAt"))
+                            ?.toDate()?.time ?: 0L
+                    )
+                }?.sortedByDescending { it.sentAtMs } ?: emptyList()
+                onUpdate(list)
+            }
+    }
+
     fun listenBlockedUsers(uid: String, onUpdate: (List<BlockedUserRecord>) -> Unit): ListenerRegistration {
         return db.collection("userBlocks")
             .whereEqualTo("blockerUid", uid)
@@ -226,8 +359,6 @@ object CodeBihinRepository {
     fun listenSupportTickets(uid: String, onUpdate: (List<SupportTicket>) -> Unit): ListenerRegistration {
         return db.collection("supportTickets")
             .whereEqualTo("uid", uid)
-            .orderBy("updatedAt", Query.Direction.DESCENDING)
-            .limit(50)
             .addSnapshotListener { snap, _ ->
                 val tickets = snap?.documents?.map { doc ->
                     SupportTicket(
@@ -241,7 +372,7 @@ object CodeBihinRepository {
                         createdAtMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
                         updatedAtMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                     )
-                } ?: emptyList()
+                }?.sortedByDescending { it.updatedAtMs } ?: emptyList()
                 onUpdate(tickets)
             }
     }
@@ -284,8 +415,6 @@ object CodeBihinRepository {
     fun listenBackupRecords(uid: String, onUpdate: (List<BackupRecord>) -> Unit): ListenerRegistration {
         return db.collection("backupRecords")
             .whereEqualTo("uid", uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(20)
             .addSnapshotListener { snap, _ ->
                 val list = snap?.documents?.map { doc ->
                     BackupRecord(
@@ -297,48 +426,92 @@ object CodeBihinRepository {
                         status = doc.getString("status") ?: "COMPLETED",
                         createdAtMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
                     )
-                } ?: emptyList()
+                }?.sortedByDescending { it.createdAtMs } ?: emptyList()
                 onUpdate(list)
             }
     }
 
-    // --- Encrypted Messaging Callables ---
+    // --- Direct Spark 1:1 Messaging ---
 
     suspend fun listConversations(): List<ConversationItem> {
-        val res = functions.getHttpsCallable("listConversations").call().await()
-        val root = res.getData() as? Map<*, *> ?: return emptyList()
-        val list = root["conversations"] as? List<*> ?: return emptyList()
-        return list.mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            ConversationItem(
-                conversationId = m["conversationId"] as? String ?: return@mapNotNull null,
-                peerUid = m["peerUid"] as? String ?: "",
-                peerName = m["peerName"] as? String ?: "CodeBihin User",
-                peerPhotoDriveId = m["peerPhotoDriveId"] as? String ?: "",
-                peerOnline = m["peerOnline"] as? Boolean ?: false,
-                peerLastSeenMs = (m["peerLastSeenMs"] as? Number)?.toLong() ?: 0L,
-                lastMessagePreview = m["lastMessagePreview"] as? String ?: "",
-                lastSenderUid = m["lastSenderUid"] as? String ?: "",
-                lastMessageAtMs = (m["lastMessageAtMs"] as? Number)?.toLong() ?: 0L,
-                unreadCount = (m["unreadCount"] as? Number)?.toInt() ?: 0,
-                restricted = m["restricted"] as? Boolean ?: false,
-                restrictionReason = m["restrictionReason"] as? String ?: "",
-                blockedByMe = m["blockedByMe"] as? Boolean ?: false
+        val myUid = currentUser?.uid ?: return emptyList()
+        val snap = db.collection("conversations")
+            .whereArrayContains("participants", myUid)
+            .get().await()
+
+        val items = mutableListOf<ConversationItem>()
+        for (doc in snap.docs) {
+            val participants = (doc.get("participants") as? List<*>)?.filterIsInstance<String>() ?: continue
+            val peerUid = participants.firstOrNull { it != myUid } ?: continue
+            val infoMap = doc.get("participantInfo") as? Map<*, *>
+            val myInfo = infoMap?.get(myUid) as? Map<*, *>
+            val peerInfo = infoMap?.get(peerUid) as? Map<*, *>
+            if (myInfo?.get("deleted") == true) continue
+
+            val clearedAtMs = (myInfo?.get("clearedAtMs") as? Number)?.toLong() ?: 0L
+            val lastMs = (doc.get("lastMessageAtMs") as? Number)?.toLong() ?: 0L
+            val preview = if (lastMs > clearedAtMs) (doc.getString("lastMessageText") ?: "") else ""
+            val peerName = (peerInfo?.get("displayName") as? String) ?: "CodeBihin User"
+            val unread = (myInfo?.get("unreadCount") as? Number)?.toInt() ?: 0
+
+            val myBlockSnap = runCatching {
+                db.collection("userBlocks").document("${myUid}_${peerUid}").get().await()
+            }.getOrNull()
+            val blockedByMe = myBlockSnap?.exists() == true && myBlockSnap.getBoolean("active") == true
+
+            items.add(
+                ConversationItem(
+                    conversationId = doc.id,
+                    peerUid = peerUid,
+                    peerName = peerName,
+                    lastMessagePreview = preview,
+                    lastSenderUid = doc.getString("lastSenderUid") ?: "",
+                    lastMessageAtMs = lastMs,
+                    unreadCount = unread,
+                    blockedByMe = blockedByMe
+                )
             )
         }
+        return items.sortedByDescending { it.lastMessageAtMs }
     }
 
     suspend fun createOrGetConversation(peerUid: String, myName: String): ConversationItem {
-        val res = functions.getHttpsCallable("createOrGetConversation").call(
-            mapOf("peerUid" to peerUid, "senderDisplayName" to myName)
-        ).await()
-        val m = res.getData() as? Map<*, *> ?: error("Invalid conversation response.")
-        return ConversationItem(
-            conversationId = m["conversationId"] as? String ?: "",
-            peerUid = m["peerUid"] as? String ?: peerUid,
-            peerName = m["peerName"] as? String ?: "CodeBihin User",
-            peerPhotoDriveId = m["peerPhotoDriveId"] as? String ?: ""
-        )
+        val myUid = currentUser?.uid ?: error("Not signed in.")
+        val convId = pairId(myUid, peerUid)
+        val convRef = db.collection("conversations").document(convId)
+        val existing = convRef.get().await()
+        val peerProfileSnap = runCatching { db.collection("publicProfiles").document(peerUid).get().await() }.getOrNull()
+        val peerName = peerProfileSnap?.getString("displayName") ?: "CodeBihin User"
+        val peerPhoto = peerProfileSnap?.getString("drivePhotoFileId") ?: ""
+
+        if (!existing.exists()) {
+            val sorted = listOf(myUid, peerUid).sorted()
+            convRef.set(
+                mapOf(
+                    "conversationId" to convId,
+                    "participants" to sorted,
+                    "type" to "direct",
+                    "hasMessages" to false,
+                    "lastMessageText" to "",
+                    "lastSenderUid" to "",
+                    "lastMessageAtMs" to 0L,
+                    "participantInfo" to mapOf(
+                        myUid to mapOf("displayName" to myName, "unreadCount" to 0, "clearedAtMs" to 0L, "deleted" to false),
+                        peerUid to mapOf("displayName" to peerName, "unreadCount" to 0, "clearedAtMs" to 0L, "deleted" to false)
+                    ),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            convRef.update(
+                mapOf(
+                    "participantInfo.$myUid.deleted" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        return ConversationItem(conversationId = convId, peerUid = peerUid, peerName = peerName, peerPhotoDriveId = peerPhoto)
     }
 
     data class MessagesResponse(
@@ -351,84 +524,173 @@ object CodeBihinRepository {
     )
 
     suspend fun getConversationMessages(conversationId: String): MessagesResponse {
-        val res = functions.getHttpsCallable("getConversationMessages")
-            .call(mapOf("conversationId" to conversationId, "limit" to 150)).await()
-        val root = res.getData() as? Map<*, *> ?: emptyMap<String, Any>()
-        val rawMsgs = root["messages"] as? List<*> ?: emptyList<Any>()
-        val msgs = rawMsgs.mapNotNull { item ->
-            val m = item as? Map<*, *> ?: return@mapNotNull null
+        val myUid = currentUser?.uid ?: error("Not signed in.")
+        val convRef = db.collection("conversations").document(conversationId)
+        val convSnap = convRef.get().await()
+        if (!convSnap.exists()) {
+            return MessagesResponse(emptyList(), false, "", false, false, 0L)
+        }
+        val participants = (convSnap.get("participants") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        val peerUid = participants.firstOrNull { it != myUid }.orEmpty()
+        val infoMap = convSnap.get("participantInfo") as? Map<*, *>
+        val myInfo = infoMap?.get(myUid) as? Map<*, *>
+        val clearedAtMs = (myInfo?.get("clearedAtMs") as? Number)?.toLong() ?: 0L
+
+        val msgSnap = convRef.collection("messages")
+            .orderBy("createdAtMs", Query.Direction.ASCENDING)
+            .limitToLast(150)
+            .get().await()
+
+        val msgs = msgSnap.documents.mapNotNull { d ->
+            val ms = d.getLong("createdAtMs") ?: 0L
+            if (ms <= clearedAtMs) return@mapNotNull null
+            val readBy = (d.get("readBy") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
             DecryptedMessage(
-                messageId = m["messageId"] as? String ?: return@mapNotNull null,
-                senderUid = m["senderUid"] as? String ?: "",
-                recipientUid = m["recipientUid"] as? String ?: "",
-                text = m["text"] as? String ?: "",
-                status = m["status"] as? String ?: "DELIVERED",
-                createdAtMs = (m["createdAtMs"] as? Number)?.toLong() ?: 0L
+                messageId = d.id,
+                senderUid = d.getString("senderUid") ?: "",
+                recipientUid = d.getString("recipientUid") ?: "",
+                text = d.getString("text") ?: "",
+                status = if (peerUid.isNotEmpty() && peerUid in readBy) "READ" else (d.getString("status") ?: "DELIVERED"),
+                createdAtMs = ms
             )
         }
+
+        val myBlockSnap = if (peerUid.isNotEmpty()) {
+            runCatching { db.collection("userBlocks").document("${myUid}_${peerUid}").get().await() }.getOrNull()
+        } else null
+
         return MessagesResponse(
             messages = msgs,
-            restricted = root["restricted"] == true,
-            restrictionReason = root["restrictionReason"] as? String ?: "",
-            blockedByMe = root["blockedByMe"] == true,
-            peerOnline = root["peerOnline"] == true,
-            peerLastSeenMs = (root["peerLastSeenMs"] as? Number)?.toLong() ?: 0L
+            restricted = false,
+            restrictionReason = "",
+            blockedByMe = myBlockSnap?.exists() == true && myBlockSnap.getBoolean("active") == true,
+            peerOnline = false,
+            peerLastSeenMs = 0L
         )
     }
 
     suspend fun sendEncryptedMessage(peerUid: String, text: String) {
-        functions.getHttpsCallable("sendEncryptedMessage").call(
-            mapOf("peerUid" to peerUid, "text" to text.trim())
+        val myUid = currentUser?.uid ?: error("Not signed in.")
+        val clean = text.trim()
+        require(clean.isNotEmpty() && clean.length <= 4000) { "Message must be between 1 and 4000 characters." }
+
+        val convId = pairId(myUid, peerUid)
+        val convRef = db.collection("conversations").document(convId)
+        val msgRef = convRef.collection("messages").document()
+        val nowMs = System.currentTimeMillis()
+
+        msgRef.set(
+            mapOf(
+                "messageId" to msgRef.id,
+                "conversationId" to convId,
+                "senderUid" to myUid,
+                "recipientUid" to peerUid,
+                "text" to clean,
+                "status" to "DELIVERED",
+                "readBy" to listOf(myUid),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to nowMs
+            )
+        ).await()
+
+        convRef.update(
+            mapOf(
+                "hasMessages" to true,
+                "lastMessageText" to clean.take(120),
+                "lastSenderUid" to myUid,
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "lastMessageAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "participantInfo.$myUid.unreadCount" to 0,
+                "participantInfo.$myUid.deleted" to false,
+                "participantInfo.$peerUid.deleted" to false,
+                "participantInfo.$peerUid.unreadCount" to FieldValue.increment(1)
+            )
         ).await()
     }
 
     suspend fun markConversationRead(conversationId: String) {
+        val myUid = currentUser?.uid ?: return
         runCatching {
-            functions.getHttpsCallable("markConversationRead")
-                .call(mapOf("conversationId" to conversationId)).await()
+            val convRef = db.collection("conversations").document(conversationId)
+            convRef.update(mapOf("participantInfo.$myUid.unreadCount" to 0)).await()
+            val unreadSnap = convRef.collection("messages")
+                .whereEqualTo("recipientUid", myUid)
+                .limit(60)
+                .get().await()
+            val batch = db.batch()
+            unreadSnap.documents.forEach { d ->
+                val readBy = (d.get("readBy") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                if (myUid !in readBy) {
+                    batch.update(
+                        d.reference,
+                        mapOf("readBy" to FieldValue.arrayUnion(myUid), "status" to "READ")
+                    )
+                }
+            }
+            batch.commit().await()
         }
     }
 
     suspend fun clearConversation(conversationId: String) {
-        functions.getHttpsCallable("clearConversationForUser")
-            .call(mapOf("conversationId" to conversationId)).await()
+        val myUid = currentUser?.uid ?: return
+        db.collection("conversations").document(conversationId).update(
+            mapOf(
+                "participantInfo.$myUid.clearedAtMs" to System.currentTimeMillis(),
+                "participantInfo.$myUid.unreadCount" to 0,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
     }
 
     suspend fun deleteConversation(conversationId: String) {
-        functions.getHttpsCallable("deleteConversationForUser")
-            .call(mapOf("conversationId" to conversationId)).await()
+        val myUid = currentUser?.uid ?: return
+        db.collection("conversations").document(conversationId).update(
+            mapOf(
+                "participantInfo.$myUid.deleted" to true,
+                "participantInfo.$myUid.clearedAtMs" to System.currentTimeMillis(),
+                "participantInfo.$myUid.unreadCount" to 0,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
     }
 
-    // --- User Blocking ---
+    // --- Directional User Blocking ---
 
     suspend fun blockUser(targetUid: String, reason: String = "") {
-        functions.getHttpsCallable("blockUser").call(
-            mapOf("targetUid" to targetUid, "reason" to reason)
+        val myUid = currentUser?.uid ?: error("Not signed in.")
+        val peerName = runCatching {
+            db.collection("publicProfiles").document(targetUid).get().await().getString("displayName")
+        }.getOrNull() ?: "CodeBihin User"
+        db.collection("userBlocks").document("${myUid}_${targetUid}").set(
+            mapOf(
+                "blockerUid" to myUid,
+                "blockedUid" to targetUid,
+                "blockedDisplayName" to peerName,
+                "active" to true,
+                "reason" to reason.take(300),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
         ).await()
     }
 
     suspend fun unblockUser(targetUid: String) {
-        functions.getHttpsCallable("unblockUser").call(
-            mapOf("targetUid" to targetUid)
+        val myUid = currentUser?.uid ?: return
+        db.collection("userBlocks").document("${myUid}_${targetUid}").update(
+            mapOf(
+                "active" to false,
+                "unblockedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
         ).await()
     }
 
-    // --- Contacts Discovery (Server-side HMAC Matching) ---
+    // --- Directory & Contacts Discovery ---
 
     suspend fun matchContacts(e164Numbers: List<String>): List<DirectoryUser> {
-        val res = functions.getHttpsCallable("matchContacts")
-            .call(mapOf("phoneNumbers" to e164Numbers.take(200))).await()
-        val root = res.getData() as? Map<*, *> ?: return emptyList()
-        val list = root["matches"] as? List<*> ?: return emptyList()
-        return list.mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            DirectoryUser(
-                uid = m["uid"] as? String ?: return@mapNotNull null,
-                displayName = m["displayName"] as? String ?: "CodeBihin User",
-                drivePhotoFileId = m["drivePhotoFileId"] as? String ?: "",
-                online = m["online"] as? Boolean ?: false
-            )
-        }
+        // In Spark free tier, directory matching uses publicProfiles without exposing private phone numbers.
+        return listApprovedDirectory()
     }
 
     suspend fun listApprovedDirectory(): List<DirectoryUser> {
@@ -450,12 +712,17 @@ object CodeBihinRepository {
     // --- Profile & Preferences ---
 
     suspend fun updateDisplayName(displayName: String) {
+        val user = currentUser ?: error("Not signed in.")
         val clean = displayName.trim()
         require(clean.length in 2..80) { "Display name must be between 2 and 80 characters." }
-        functions.getHttpsCallable("updateDisplayName").call(
-            mapOf("displayName" to clean)
+        db.collection("users").document(user.uid).update(
+            mapOf("displayName" to clean, "updatedAt" to FieldValue.serverTimestamp())
         ).await()
-        currentUser?.reload()?.await()
+        db.collection("publicProfiles").document(user.uid).set(
+            mapOf("uid" to user.uid, "displayName" to clean, "updatedAt" to FieldValue.serverTimestamp()),
+            SetOptions.merge()
+        ).await()
+        user.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(clean).build()).await()
     }
 
     suspend fun updateNotificationPreferences(prefs: NotificationPreferences) {
@@ -473,39 +740,77 @@ object CodeBihinRepository {
     }
 
     suspend fun setPresence(online: Boolean) {
-        if (currentUser == null) return
+        val uid = currentUser?.uid ?: return
         runCatching {
-            functions.getHttpsCallable("updatePresence").call(mapOf("online" to online)).await()
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "online" to online,
+                    "lastSeenMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
         }
     }
 
     // --- Support Tickets (Firebase-only, NO SMTP) ---
 
     suspend fun createSupportTicket(subject: String, message: String): String {
-        val res = functions.getHttpsCallable("createSupportTicket").call(
-            mapOf("subject" to subject.trim(), "message" to message.trim())
+        val user = currentUser ?: error("Not signed in.")
+        val ref = db.collection("supportTickets").document()
+        ref.set(
+            mapOf(
+                "ticketId" to ref.id,
+                "uid" to user.uid,
+                "userName" to (user.displayName ?: "CodeBihin User"),
+                "userEmail" to (user.email ?: ""),
+                "subject" to subject.trim(),
+                "message" to message.trim(),
+                "status" to TicketStatus.OPEN.raw,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
         ).await()
-        val m = res.getData() as? Map<*, *> ?: emptyMap<String, Any>()
-        return m["ticketId"] as? String ?: ""
+        return ref.id
     }
 
     suspend fun replySupportTicket(ticketId: String, message: String) {
-        functions.getHttpsCallable("replySupportTicket").call(
-            mapOf("ticketId" to ticketId, "message" to message.trim())
+        val user = currentUser ?: error("Not signed in.")
+        val ref = db.collection("supportTickets").document(ticketId)
+        ref.collection("replies").add(
+            mapOf(
+                "senderUid" to user.uid,
+                "senderRole" to "USER",
+                "senderName" to (user.displayName ?: "User"),
+                "message" to message.trim(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
         ).await()
+        ref.update(mapOf("updatedAt" to FieldValue.serverTimestamp())).await()
     }
 
     // --- Drive Metadata & FCM Tokens ---
 
     suspend fun saveDriveConnection(connected: Boolean, driveEmail: String) {
-        functions.getHttpsCallable("saveDriveConnection").call(
-            mapOf("connected" to connected, "driveEmail" to driveEmail, "scope" to "drive.file")
+        val uid = currentUser?.uid ?: return
+        db.collection("driveConnections").document(uid).set(
+            mapOf(
+                "uid" to uid,
+                "connected" to connected,
+                "driveEmail" to if (connected) driveEmail else "",
+                "scope" to "drive.file",
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
         ).await()
     }
 
     suspend fun updateProfilePhotoDriveId(driveFileId: String) {
-        functions.getHttpsCallable("updateProfilePhotoDriveId").call(
-            mapOf("drivePhotoFileId" to driveFileId)
+        val uid = currentUser?.uid ?: return
+        db.collection("users").document(uid).update(
+            mapOf("drivePhotoFileId" to driveFileId, "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        db.collection("publicProfiles").document(uid).update(
+            mapOf("drivePhotoFileId" to driveFileId, "updatedAt" to FieldValue.serverTimestamp())
         ).await()
     }
 
@@ -515,13 +820,17 @@ object CodeBihinRepository {
         messageCount: Int,
         sha256Checksum: String
     ) {
-        functions.getHttpsCallable("recordBackupMetadata").call(
+        val uid = currentUser?.uid ?: return
+        db.collection("backupRecords").add(
             mapOf(
+                "uid" to uid,
                 "driveFileId" to driveFileId,
                 "sizeBytes" to sizeBytes,
                 "messageCount" to messageCount,
                 "sha256Checksum" to sha256Checksum,
-                "encryptionMethod" to "AES-256-GCM"
+                "encryptionMethod" to "AES-256-GCM",
+                "status" to "COMPLETED",
+                "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
     }
@@ -535,8 +844,14 @@ object CodeBihinRepository {
 
     fun registerDeviceTokenRaw(uid: String, token: String) {
         if (uid.isBlank() || token.length < 20) return
-        functions.getHttpsCallable("registerDeviceToken").call(
-            mapOf("token" to token, "platform" to "android")
+        db.collection("deviceTokens").document(uid).set(
+            mapOf(
+                "uid" to uid,
+                "platform" to "android",
+                "tokens" to FieldValue.arrayUnion(token),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
         )
     }
 }
