@@ -317,26 +317,45 @@ object CodeBihinRepository {
     }
 
     fun listenOwnerNotifications(uid: String, onUpdate: (List<OwnerNotification>) -> Unit): ListenerRegistration {
-        return db.collection("notifications")
-            .whereEqualTo("status", "SENT")
-            .addSnapshotListener { snap, _ ->
-                val list = snap?.documents?.mapNotNull { doc ->
-                    val targetType = doc.getString("targetType") ?: "ALL"
-                    val targetUid = doc.getString("targetUid") ?: ""
-                    if (targetType != "ALL" && targetUid != uid) return@mapNotNull null
-                    OwnerNotification(
-                        id = doc.id,
-                        title = doc.getString("title") ?: "CodeBihin Update",
-                        body = doc.getString("body") ?: "",
-                        targetType = targetType,
-                        targetUid = targetUid,
-                        priority = doc.getString("priority") ?: "normal",
-                        sentAtMs = (doc.getTimestamp("sentAt") ?: doc.getTimestamp("updatedAt") ?: doc.getTimestamp("createdAt"))
-                            ?.toDate()?.time ?: 0L
-                    )
-                }?.sortedByDescending { it.sentAtMs } ?: emptyList()
-                onUpdate(list)
+        var broadcastList = emptyList<OwnerNotification>()
+        var targetedList = emptyList<OwnerNotification>()
+        fun emit() {
+            onUpdate((broadcastList + targetedList).distinctBy { it.id }.sortedByDescending { it.sentAtMs })
+        }
+        fun parseDocs(docs: List<com.google.firebase.firestore.DocumentSnapshot>): List<OwnerNotification> =
+            docs.mapNotNull { doc ->
+                OwnerNotification(
+                    id = doc.id,
+                    title = doc.getString("title") ?: "CodeBihin Update",
+                    body = doc.getString("body") ?: "",
+                    targetType = doc.getString("targetType") ?: "ALL",
+                    targetUid = doc.getString("targetUid") ?: "",
+                    priority = doc.getString("priority") ?: "normal",
+                    sentAtMs = (doc.getTimestamp("sentAt") ?: doc.getTimestamp("updatedAt") ?: doc.getTimestamp("createdAt"))
+                        ?.toDate()?.time ?: 0L
+                )
             }
+
+        val regAll = db.collection("notifications")
+            .whereEqualTo("status", "SENT")
+            .whereEqualTo("targetType", "ALL")
+            .addSnapshotListener { snap, _ ->
+                broadcastList = parseDocs(snap?.documents.orEmpty())
+                emit()
+            }
+        val regUser = db.collection("notifications")
+            .whereEqualTo("status", "SENT")
+            .whereEqualTo("targetUid", uid)
+            .addSnapshotListener { snap, _ ->
+                targetedList = parseDocs(snap?.documents.orEmpty())
+                emit()
+            }
+        return object : ListenerRegistration {
+            override fun remove() {
+                regAll.remove()
+                regUser.remove()
+            }
+        }
     }
 
     fun listenBlockedUsers(uid: String, onUpdate: (List<BlockedUserRecord>) -> Unit): ListenerRegistration {
@@ -440,7 +459,7 @@ object CodeBihinRepository {
             .get().await()
 
         val items = mutableListOf<ConversationItem>()
-        for (doc in snap.docs) {
+        for (doc in snap.documents) {
             val participants = (doc.get("participants") as? List<*>)?.filterIsInstance<String>() ?: continue
             val peerUid = participants.firstOrNull { it != myUid } ?: continue
             val infoMap = doc.get("participantInfo") as? Map<*, *>
@@ -757,19 +776,19 @@ object CodeBihinRepository {
     suspend fun createSupportTicket(subject: String, message: String): String {
         val user = currentUser ?: error("Not signed in.")
         val ref = db.collection("supportTickets").document()
-        ref.set(
-            mapOf(
-                "ticketId" to ref.id,
-                "uid" to user.uid,
-                "userName" to (user.displayName ?: "CodeBihin User"),
-                "userEmail" to (user.email ?: ""),
-                "subject" to subject.trim(),
-                "message" to message.trim(),
-                "status" to TicketStatus.OPEN.raw,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val payload = mutableMapOf<String, Any>(
+            "ticketId" to ref.id,
+            "uid" to user.uid,
+            "userName" to (user.displayName?.takeIf { it.isNotBlank() } ?: "CodeBihin User"),
+            "subject" to subject.trim(),
+            "message" to message.trim(),
+            "status" to TicketStatus.OPEN.raw,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val email = user.email?.trim().orEmpty()
+        if (email.length >= 3) payload["userEmail"] = email.lowercase()
+        ref.set(payload).await()
         return ref.id
     }
 
@@ -780,7 +799,7 @@ object CodeBihinRepository {
             mapOf(
                 "senderUid" to user.uid,
                 "senderRole" to "USER",
-                "senderName" to (user.displayName ?: "User"),
+                "senderName" to (user.displayName?.takeIf { it.isNotBlank() } ?: "User"),
                 "message" to message.trim(),
                 "createdAt" to FieldValue.serverTimestamp()
             )
