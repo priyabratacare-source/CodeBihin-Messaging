@@ -422,6 +422,9 @@ private fun CodeBihinApp(
                 AppDestination.SupportHistory,
                 AppDestination.PrivacyPolicy,
                 AppDestination.About -> AppDestination.Settings
+                AppDestination.CreateGroup,
+                is AppDestination.GroupChat -> AppDestination.Chats
+                is AppDestination.GroupInfo -> AppDestination.Chats
                 AppDestination.Chats -> AppDestination.Chats
             }
         }
@@ -516,5 +519,33 @@ private fun CodeBihinApp(
         )
         AppDestination.PrivacyPolicy -> PrivacyPolicyScreen(onBack = { destination = AppDestination.Settings })
         AppDestination.About -> AboutScreen(onBack = { destination = AppDestination.Settings })
+        AppDestination.CreateGroup -> {
+            var dirUsers by remember { mutableStateOf<List<DirectoryUser>>(emptyList()) }
+            LaunchedEffect(Unit) {
+                dirUsers = runCatching { CodeBihinRepository.listDirectoryUsers() }.getOrDefault(emptyList())
+            }
+            CreateGroupScreen(
+                directoryUsers = dirUsers,
+                currentUserName = currentProfile.displayName,
+                onBack = { destination = AppDestination.Chats },
+                onGroupCreated = { group ->
+                    destination = AppDestination.GroupChat(group.groupId, group.name)
+                }
+            )
+        }
+        is AppDestination.GroupChat -> GroupChatScreen(
+            groupId = dest.groupId,
+            groupName = dest.groupName,
+            myUid = currentProfile.uid,
+            myName = currentProfile.displayName,
+            onBack = { destination = AppDestination.Chats },
+            onOpenGroupInfo = { destination = AppDestination.GroupInfo(dest.groupId) }
+        )
+        is AppDestination.GroupInfo -> GroupInfoScreen(
+            groupId = dest.groupId,
+            myUid = currentProfile.uid,
+            onBack = { destination = AppDestination.Chats },
+            onLeftGroup = { destination = AppDestination.Chats }
+        )
     }
 }
