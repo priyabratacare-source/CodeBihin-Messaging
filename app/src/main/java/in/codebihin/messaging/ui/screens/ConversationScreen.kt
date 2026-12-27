@@ -675,10 +675,22 @@ private fun MessageBubble(msg: DecryptedMessage, isMine: Boolean) {
                     Surface(
                         color = if (isMine) Color.White.copy(alpha = 0.16f) else Color(0xFFF1F5F9),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            if (msg.mediaUrl.startsWith("http")) {
+                                runCatching {
+                                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                    val req = android.app.DownloadManager.Request(Uri.parse(msg.mediaUrl))
+                                        .setTitle(msg.mediaName.ifBlank { "CodeBihin_File" })
+                                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                        .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, msg.mediaName.ifBlank { "codebihin_file" })
+                                    dm.enqueue(req)
+                                    android.widget.Toast.makeText(context, "Downloading to Downloads folder…", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     ) {
                         Text(
-                            "📎 ${msg.mediaName.ifBlank { "Document" }} • Tap to open",
+                            "📎 ${msg.mediaName.ifBlank { "Document" }} • Tap to download",
                             color = if (isMine) Color.White else CodeBihinColors.PrimaryBlueDark,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,

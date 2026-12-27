@@ -279,6 +279,19 @@ private fun CodeBihinApp(
         CodeBihinRepository.signOut()
     }
 
+    // Owner-controlled Screenshot & Screen-Recording Protection (FLAG_SECURE)
+    LaunchedEffect(settings.screenshotProtection) {
+        val win = (context as? android.app.Activity)?.window ?: return@LaunchedEffect
+        if (settings.screenshotProtection) {
+            win.setFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                android.view.WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     // Check maintenance mode BEFORE login and inner app status screens
     if (settings.maintenanceMode || liveConfig.maintenanceMode) {
         MaintenanceScreen(
