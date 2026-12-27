@@ -1555,9 +1555,7 @@ service cloud.firestore {
       allow list: if isOwner()
         || (
           isApprovedUser()
-          && resource != null
-          && resource.data.get('participants', []) is list
-          && request.auth.uid in resource.data.get('participants', [])
+          && request.auth.uid in resource.data.participants
         );
       allow get: if isOwner()
         || (
