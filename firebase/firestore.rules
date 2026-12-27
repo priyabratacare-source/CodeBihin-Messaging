@@ -2098,6 +2098,20 @@ service cloud.firestore {
       allow read, create, update, delete: if isOwner();
     }
 
+    // WhatsApp-style 24-hour Status / Stories updates
+    match /statuses/{statusId} {
+      allow read: if isOwner() || isApprovedUser();
+      allow create: if isApprovedUser()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.type in ['TEXT', 'IMAGE'];
+      allow update: if isOwner()
+        || (
+          isApprovedUser()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewers'])
+        );
+      allow delete: if isOwner() || (isApprovedUser() && resource.data.uid == request.auth.uid);
+    }
+
     // ===============================================================
     // Default Catch-All Deny
     // ===============================================================
