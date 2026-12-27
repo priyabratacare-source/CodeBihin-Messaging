@@ -24,7 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import `in`.codebihin.messaging.data.*
 import `in`.codebihin.messaging.ui.components.SimpleBackTopBar
-import `in`.codebihin.messaging.ui.components.formatShortTime
+import `in`.codebihin.messaging.ui.components.formatTimestamp
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 import kotlinx.coroutines.launch
 
@@ -245,7 +245,7 @@ fun GroupChatScreen(
                                         modifier = Modifier.padding(top = 2.dp)
                                     ) {
                                         Text(
-                                            formatShortTime(msg.createdAtMs),
+                                            formatTimestamp(msg.createdAtMs),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (isMine) Color.White.copy(alpha = 0.78f) else CodeBihinColors.TextSecondary
                                         )

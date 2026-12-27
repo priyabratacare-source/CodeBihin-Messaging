@@ -40,6 +40,7 @@ data class UserProfile(
     val phonePacket: String = "",
     val phoneVerified: Boolean = false,
     val drivePhotoFileId: String = "",
+    val photoUrl: String = "",
     val accountStatus: AccountStatus = AccountStatus.PENDING_APPROVAL,
     val blockReason: String = "",
     val suspendReason: String = "",
@@ -55,7 +56,14 @@ data class SystemSettings(
     val requireApproval: Boolean = true,
     val registrationEnabled: Boolean = true,
     val messagingEnabled: Boolean = true,
-    val maintenanceMode: Boolean = false
+    val maintenanceMode: Boolean = false,
+    val maintenanceMessage: String = "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly.",
+    val appNotice: String = "",
+    val callingEnabled: Boolean = true,
+    val liveLocationEnabled: Boolean = true,
+    val mediaSharingEnabled: Boolean = true,
+    val primaryColorHex: String = "#1565D8",
+    val minAppVersionCode: Int = 1
 )
 
 data class OwnerNotification(
@@ -73,6 +81,7 @@ data class ConversationItem(
     val peerUid: String,
     val peerName: String,
     val peerPhotoDriveId: String = "",
+    val peerPhotoUrl: String = "",
     val peerOnline: Boolean = false,
     val peerLastSeenMs: Long = 0L,
     val lastMessagePreview: String = "",
@@ -90,13 +99,20 @@ data class DecryptedMessage(
     val recipientUid: String,
     val text: String,
     val status: String, // SENT, DELIVERED, READ
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val messageType: String = "TEXT", // TEXT, IMAGE, FILE, LOCATION
+    val mediaUrl: String = "",
+    val mediaName: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val isLiveLocation: Boolean = false
 )
 
 data class DirectoryUser(
     val uid: String,
     val displayName: String,
     val drivePhotoFileId: String = "",
+    val photoUrl: String = "",
     val online: Boolean = false
 )
 
@@ -137,6 +153,7 @@ data class DriveConnectionInfo(
 data class BackupRecord(
     val backupId: String,
     val driveFileId: String,
+    val driveEmail: String = "",
     val sizeBytes: Long,
     val messageCount: Int,
     val encryptionMethod: String,
@@ -164,6 +181,14 @@ sealed class AppDestination {
     data class SupportThread(val ticket: SupportTicket) : AppDestination()
     data object PrivacyPolicy : AppDestination()
     data object About : AppDestination()
+    data object CallSettings : AppDestination()
+    data class ActiveCall(
+        val callId: String,
+        val peerUid: String,
+        val peerName: String,
+        val isVideo: Boolean,
+        val isIncoming: Boolean = false
+    ) : AppDestination()
     data object CreateGroup : AppDestination()
     data class GroupChat(val groupId: String, val groupName: String) : AppDestination()
     data class GroupInfo(val groupId: String) : AppDestination()

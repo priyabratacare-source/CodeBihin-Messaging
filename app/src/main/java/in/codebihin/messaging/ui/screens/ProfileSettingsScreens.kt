@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
@@ -57,6 +58,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOpenCallSettings: () -> Unit = {},
     onOpenBlockedUsers: () -> Unit,
     onOpenChatBackup: () -> Unit,
     onOpenContactUs: () -> Unit,
@@ -130,6 +132,7 @@ fun SettingsScreen(
             )
             SettingsRow(Icons.Filled.Person, "Account & Profile", onClick = onOpenProfile)
             SettingsRow(Icons.Filled.Notifications, "Notifications", onClick = onOpenNotifications)
+            SettingsRow(Icons.Filled.Call, "Call Settings", onClick = onOpenCallSettings)
             SettingsRow(Icons.Filled.Block, "Blocked Users", onClick = onOpenBlockedUsers)
             SettingsRow(Icons.Filled.Backup, "Chat Backup (Google Drive)", onClick = onOpenChatBackup)
 
@@ -194,10 +197,45 @@ fun ProfileScreen(
     val scope = rememberCoroutineScope()
 
     var displayName by remember(profile.displayName) { mutableStateOf(profile.displayName) }
+    var photoUrlInput by remember(profile.photoUrl) { mutableStateOf(profile.photoUrl) }
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var infoMsg by remember { mutableStateOf("") }
     var pendingPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    val supabasePhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            errorMsg = "Could not read selected image."
+            return@rememberLauncherForActivityResult
+        }
+        if (bytes.size > 5 * 1024 * 1024) {
+            errorMsg = "Image must be under 5 MB."
+            return@rememberLauncherForActivityResult
+        }
+        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+        val ext = if (mime.contains("png")) "png" else if (mime.contains("webp")) "webp" else "jpg"
+        busy = true; errorMsg = ""; infoMsg = ""
+        scope.launch {
+            runCatching {
+                val res = SupabaseHelper.uploadBytes(
+                    bucket = "profile-pics",
+                    folder = profile.uid,
+                    fileName = "avatar.$ext",
+                    mimeType = mime,
+                    bytes = bytes
+                )
+                CodeBihinRepository.updateProfilePhotoUrl(res.publicUrl)
+                photoUrlInput = res.publicUrl
+            }.onSuccess {
+                infoMsg = "Profile photo uploaded to Supabase & saved!"
+            }.onFailure { err ->
+                errorMsg = err.localizedMessage ?: "Supabase upload failed."
+            }
+            busy = false
+        }
+    }
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -303,20 +341,23 @@ fun ProfileScreen(
             ) {
                 AvatarCircle(name = profile.displayName, size = 84.dp)
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { imagePicker.launch("image/*") },
+                Button(
+                    onClick = { supabasePhotoPicker.launch("image/*") },
                     enabled = !busy,
                     shape = RoundedCornerShape(20.dp)
                 ) {
                     Icon(Icons.Filled.CameraAlt, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Upload to My Google Drive")
+                    Text("Upload Profile Photo (Supabase)")
                 }
-                Text(
-                    "Stored privately in your own Google Drive using narrow drive.file permission.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CodeBihinColors.TextSecondary
-                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { imagePicker.launch("image/*") },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text("Or Save to Personal Google Drive")
+                }
                 if (profile.drivePhotoFileId.isNotBlank()) {
                     Text(
                         "Drive File ID linked",
@@ -328,6 +369,30 @@ fun ProfileScreen(
 
             ErrorBanner(errorMsg)
             InfoBanner(infoMsg)
+
+            OutlinedTextField(
+                value = photoUrlInput,
+                onValueChange = { photoUrlInput = it },
+                label = { Text("Hosted Profile Image URL (optional)") },
+                placeholder = { Text("https://...") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = {
+                    busy = true; errorMsg = ""; infoMsg = ""
+                    scope.launch {
+                        runCatching { CodeBihinRepository.updateProfilePhotoUrl(photoUrlInput) }
+                            .onSuccess { infoMsg = "Profile image URL saved!" }
+                            .onFailure { errorMsg = it.localizedMessage ?: "Failed to save URL." }
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Save Profile Photo URL") }
 
             OutlinedTextField(
                 value = displayName,
@@ -536,6 +601,17 @@ fun ChatBackupScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val previousBackupGmail = remember(backups, driveInfo) {
+        backups.firstOrNull { it.driveEmail.isNotBlank() }?.driveEmail?.ifBlank { null }
+            ?: driveInfo.driveEmail.takeIf { it.isNotBlank() }
+            ?: ""
+    }
+    var customDriveGmail by remember(email, previousBackupGmail) {
+        mutableStateOf(previousBackupGmail.ifBlank { email })
+    }
+    var skippedPreviousPrompt by remember { mutableStateOf(false) }
+    val backupGmailToUse = customDriveGmail.trim().ifBlank { email }
+
     var passphrase by remember { mutableStateOf("") }
     var schedule by remember { mutableStateOf("Manual only") }
     var busy by remember { mutableStateOf(false) }
@@ -549,8 +625,8 @@ fun ChatBackupScreen(
         try {
             when (pendingAction) {
                 "connect" -> {
-                    CodeBihinRepository.saveDriveConnection(true, email)
-                    statusMsg = "Personal Google Drive connected (drive.file scope)."
+                    CodeBihinRepository.saveDriveConnection(true, backupGmailToUse)
+                    statusMsg = "Personal Google Drive connected ($backupGmailToUse, drive.file scope)."
                 }
                 "backup" -> {
                     val exportArr = JSONArray()
@@ -586,14 +662,15 @@ fun ChatBackupScreen(
                         bytes = encrypted,
                         appTag = "codebihin_backup"
                     )
-                    CodeBihinRepository.saveDriveConnection(true, email)
+                    CodeBihinRepository.saveDriveConnection(true, backupGmailToUse)
                     CodeBihinRepository.recordBackupMetadata(
                         driveFileId = upload.fileId,
                         sizeBytes = upload.sizeBytes,
                         messageCount = msgCount,
-                        sha256Checksum = upload.sha256Checksum
+                        sha256Checksum = upload.sha256Checksum,
+                        driveEmail = backupGmailToUse
                     )
-                    statusMsg = "Encrypted backup uploaded to your Google Drive ($msgCount messages)."
+                    statusMsg = "Encrypted backup uploaded to Google Drive ($backupGmailToUse, $msgCount messages)."
                 }
                 "restore" -> {
                     val encrypted = GoogleDriveHelper.downloadFileFromDrive(token, restoreFileId)
@@ -654,6 +731,49 @@ fun ChatBackupScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (previousBackupGmail.isNotBlank() && !skippedPreviousPrompt) {
+                Surface(
+                    color = CodeBihinColors.PrimaryBlueLight,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Previous Backup Gmail Found",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CodeBihinColors.PrimaryBlueDark,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Your previous backup used $previousBackupGmail. Select this Gmail to keep syncing there, or skip to choose another Drive account.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CodeBihinColors.TextPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                customDriveGmail = previousBackupGmail
+                                skippedPreviousPrompt = true
+                                statusMsg = "Selected $previousBackupGmail for backup."
+                            }) { Text("Select This Gmail") }
+                            OutlinedButton(onClick = {
+                                customDriveGmail = ""
+                                skippedPreviousPrompt = true
+                            }) { Text("Skip") }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = customDriveGmail,
+                onValueChange = { customDriveGmail = it },
+                label = { Text("Drive Backup Gmail (any Gmail, even if not registered)") },
+                placeholder = { Text("example@gmail.com") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
             // Last backup card matching image_4.png structure
             Surface(color = CodeBihinColors.SurfaceSoft, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -661,6 +781,9 @@ fun ChatBackupScreen(
                     val latest = backups.firstOrNull()
                     if (latest != null) {
                         Text("Google Drive: ${formatFullDateTime(latest.createdAtMs)}", style = MaterialTheme.typography.bodySmall)
+                        if (latest.driveEmail.isNotBlank()) {
+                            Text("Backup Gmail: ${latest.driveEmail}", style = MaterialTheme.typography.bodySmall)
+                        }
                         Text("Size: ${formatBytes(latest.sizeBytes)} • ${latest.messageCount} messages", style = MaterialTheme.typography.bodySmall)
                         Text("Encryption: ${latest.encryptionMethod}", style = MaterialTheme.typography.bodySmall)
                     } else {

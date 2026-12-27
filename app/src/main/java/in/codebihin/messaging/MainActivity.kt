@@ -236,6 +236,16 @@ private fun CodeBihinApp(
         CodeBihinRepository.signOut()
     }
 
+    // Check maintenance mode BEFORE login and inner app status screens
+    if (settings.maintenanceMode) {
+        MaintenanceScreen(
+            message = settings.maintenanceMessage,
+            showSignOut = firebaseUser != null,
+            onSignOut = signOutAction
+        )
+        return
+    }
+
     // If auto-logged out due to SUSPENDED or BLOCKED, show exact status screen even when signed out
     val user = firebaseUser
     if (user == null) {
@@ -329,14 +339,12 @@ private fun CodeBihinApp(
         AccountStatus.APPROVED -> Unit
     }
 
-    if (settings.maintenanceMode) {
-        MaintenanceScreen(onSignOut = signOutAction)
-        return
-    }
-
-    // Approved user navigation stack + real-time Owner Notifications listener
+    // Approved user navigation stack + real-time listeners
     var destination by remember { mutableStateOf<AppDestination>(AppDestination.Chats) }
     var conversations by remember { mutableStateOf<List<ConversationItem>>(emptyList()) }
+    var groups by remember { mutableStateOf<List<GroupItem>>(emptyList()) }
+    val groupRepo = remember { GroupRepository() }
+    var incomingCall by remember { mutableStateOf<CodeBihinRepository.IncomingCall?>(null) }
     var convLoading by remember { mutableStateOf(true) }
     var convError by remember { mutableStateOf("") }
     var blockedUsers by remember { mutableStateOf<List<BlockedUserRecord>>(emptyList()) }
@@ -357,6 +365,8 @@ private fun CodeBihinApp(
                 .onFailure {
                     convError = it.localizedMessage ?: "Could not load conversations."
                 }
+            runCatching { groupRepo.listMyGroups() }
+                .onSuccess { groups = it }
             convLoading = false
         }
     }
@@ -371,6 +381,18 @@ private fun CodeBihinApp(
         val ticketReg = CodeBihinRepository.listenSupportTickets(currentProfile.uid) { tickets = it }
         val driveReg = CodeBihinRepository.listenDriveConnection(currentProfile.uid) { driveInfo = it }
         val backupReg = CodeBihinRepository.listenBackupRecords(currentProfile.uid) { backups = it }
+        val callReg = CodeBihinRepository.listenIncomingCalls(currentProfile.uid) { incoming ->
+            incomingCall = incoming
+            if (incoming != null && destination !is AppDestination.ActiveCall) {
+                destination = AppDestination.ActiveCall(
+                    callId = incoming.callId,
+                    peerUid = incoming.callerUid,
+                    peerName = incoming.callerName,
+                    isVideo = incoming.isVideo,
+                    isIncoming = true
+                )
+            }
+        }
         val notifReg = CodeBihinRepository.listenOwnerNotifications(currentProfile.uid) { list ->
             ownerNotifications = list
             val seen = prefs.getStringSet("seen_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
@@ -391,6 +413,7 @@ private fun CodeBihinApp(
             ticketReg.remove()
             driveReg.remove()
             backupReg.remove()
+            callReg.remove()
             notifReg.remove()
         }
     }
@@ -417,11 +440,13 @@ private fun CodeBihinApp(
                 AppDestination.Profile,
                 AppDestination.BlockedUsers,
                 AppDestination.NotificationSettings,
+                AppDestination.CallSettings,
                 AppDestination.ChatBackup,
                 AppDestination.ContactUs,
                 AppDestination.SupportHistory,
                 AppDestination.PrivacyPolicy,
                 AppDestination.About -> AppDestination.Settings
+                is AppDestination.ActiveCall -> AppDestination.Chats
                 AppDestination.CreateGroup,
                 is AppDestination.GroupChat -> AppDestination.Chats
                 is AppDestination.GroupInfo -> AppDestination.Chats
@@ -433,9 +458,11 @@ private fun CodeBihinApp(
     when (val dest = destination) {
         AppDestination.Chats -> MainDashboardScreen(
             conversations = conversations,
+            groups = groups,
             loading = convLoading,
             errorMessage = convError,
             messagingEnabled = settings.messagingEnabled,
+            appNotice = settings.appNotice,
             notificationCount = ownerNotifications.size,
             onRefresh = ::refreshConversations,
             onOpenConversation = { item ->
@@ -446,6 +473,10 @@ private fun CodeBihinApp(
                     peerPhotoDriveId = item.peerPhotoDriveId
                 )
             },
+            onOpenGroup = { g ->
+                destination = AppDestination.GroupChat(g.groupId, g.name)
+            },
+            onCreateGroup = { destination = AppDestination.CreateGroup },
             onOpenContacts = { destination = AppDestination.Contacts },
             onOpenNotifications = { destination = AppDestination.Notifications },
             onOpenSettings = { destination = AppDestination.Settings }
@@ -469,7 +500,14 @@ private fun CodeBihinApp(
             peerUid = dest.peerUid,
             peerName = dest.peerName,
             myUid = currentProfile.uid,
+            myName = currentProfile.displayName,
             messagingEnabled = settings.messagingEnabled,
+            callingEnabled = settings.callingEnabled,
+            liveLocationEnabled = settings.liveLocationEnabled,
+            mediaSharingEnabled = settings.mediaSharingEnabled,
+            onStartCall = { callId, isVideo ->
+                destination = AppDestination.ActiveCall(callId, dest.peerUid, dest.peerName, isVideo, isIncoming = false)
+            },
             onBack = {
                 refreshConversations()
                 destination = AppDestination.Chats
@@ -482,6 +520,7 @@ private fun CodeBihinApp(
             onBack = { destination = AppDestination.Chats },
             onOpenProfile = { destination = AppDestination.Profile },
             onOpenNotifications = { destination = AppDestination.NotificationSettings },
+            onOpenCallSettings = { destination = AppDestination.CallSettings },
             onOpenBlockedUsers = { destination = AppDestination.BlockedUsers },
             onOpenChatBackup = { destination = AppDestination.ChatBackup },
             onOpenContactUs = { destination = AppDestination.ContactUs },
@@ -497,6 +536,17 @@ private fun CodeBihinApp(
             prefs = currentProfile.notificationPreferences,
             onRequestSystemNotifications = onRequestSystemNotifications,
             onBack = { destination = AppDestination.Settings }
+        )
+        AppDestination.CallSettings -> CallSettingsScreen(onBack = { destination = AppDestination.Settings })
+        is AppDestination.ActiveCall -> ActiveCallScreen(
+            callId = dest.callId,
+            peerName = dest.peerName,
+            isVideo = dest.isVideo,
+            isIncoming = dest.isIncoming,
+            onEndCall = {
+                incomingCall = null
+                destination = AppDestination.Chats
+            }
         )
         AppDestination.ChatBackup -> ChatBackupScreen(
             uid = currentProfile.uid,
@@ -522,13 +572,15 @@ private fun CodeBihinApp(
         AppDestination.CreateGroup -> {
             var dirUsers by remember { mutableStateOf<List<DirectoryUser>>(emptyList()) }
             LaunchedEffect(Unit) {
-                dirUsers = runCatching { CodeBihinRepository.listDirectoryUsers() }.getOrDefault(emptyList())
+                dirUsers = runCatching { CodeBihinRepository.listApprovedDirectory() }.getOrDefault(emptyList())
             }
             CreateGroupScreen(
                 directoryUsers = dirUsers,
                 currentUserName = currentProfile.displayName,
+                groupRepository = groupRepo,
                 onBack = { destination = AppDestination.Chats },
                 onGroupCreated = { group ->
+                    refreshConversations()
                     destination = AppDestination.GroupChat(group.groupId, group.name)
                 }
             )
@@ -538,14 +590,22 @@ private fun CodeBihinApp(
             groupName = dest.groupName,
             myUid = currentProfile.uid,
             myName = currentProfile.displayName,
-            onBack = { destination = AppDestination.Chats },
+            groupRepository = groupRepo,
+            onBack = {
+                refreshConversations()
+                destination = AppDestination.Chats
+            },
             onOpenGroupInfo = { destination = AppDestination.GroupInfo(dest.groupId) }
         )
         is AppDestination.GroupInfo -> GroupInfoScreen(
             groupId = dest.groupId,
             myUid = currentProfile.uid,
+            groupRepository = groupRepo,
             onBack = { destination = AppDestination.Chats },
-            onLeftGroup = { destination = AppDestination.Chats }
+            onLeftGroup = {
+                refreshConversations()
+                destination = AppDestination.Chats
+            }
         )
     }
 }

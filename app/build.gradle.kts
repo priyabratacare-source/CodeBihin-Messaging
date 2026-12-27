@@ -27,6 +27,8 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$webClientId\"")
         buildConfigField("String", "SUPPORT_EMAIL", "\"admin@codebihin.in\"")
         buildConfigField("String", "OWNER_PORTAL_URL", "\"https://owner.messaging.codebihin.in\"")
+        buildConfigField("String", "SUPABASE_URL", "\"https://wfjwiezwzidjuggetowf.supabase.co\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_76hxPZ2HxDJuQbRMiYJp1Q_7OxP3DCv\"")
     }
 
     buildTypes {

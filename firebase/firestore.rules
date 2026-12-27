@@ -540,6 +540,7 @@ service cloud.firestore {
         'lastSeen',
         'notificationPreferences',
         'drivePhotoFileId',
+        'photoUrl',
         'fcmTokens',
         'forceLogout',
         'updatedAt'
@@ -572,6 +573,7 @@ service cloud.firestore {
           && isValidNotificationPreferences(data.notificationPreferences)
         ))
         && (!affected.hasAny(['drivePhotoFileId']) || isValidOptionalNullableString(data, 'drivePhotoFileId', 200))
+        && (!affected.hasAny(['photoUrl']) || isValidOptionalNullableString(data, 'photoUrl', 1000))
         && (!affected.hasAny(['fcmTokens']) || (
           'fcmTokens' in data && isValidFcmTokens(data.fcmTokens)
         ))
@@ -599,6 +601,8 @@ service cloud.firestore {
         'phone',
         'phoneE164Masked',
         'phonePacket',
+        'photoUrl',
+        'drivePhotoFileId',
         'disabled',
         'forceLogout',
         'accountDeleted',
@@ -630,6 +634,8 @@ service cloud.firestore {
         && (!affected.hasAny(['blockReason']) || isValidOptionalNullableString(data, 'blockReason', 500))
         && (!affected.hasAny(['suspendReason']) || isValidOptionalNullableString(data, 'suspendReason', 500))
         && (!affected.hasAny(['rejectionReason']) || isValidOptionalNullableString(data, 'rejectionReason', 500))
+        && (!affected.hasAny(['photoUrl']) || isValidOptionalNullableString(data, 'photoUrl', 1000))
+        && (!affected.hasAny(['drivePhotoFileId']) || isValidOptionalNullableString(data, 'drivePhotoFileId', 200))
         && (!affected.hasAny(['displayName']) || (
           'displayName' in data
           && data.displayName is string
@@ -668,6 +674,7 @@ service cloud.firestore {
           'uid',
           'displayName',
           'drivePhotoFileId',
+          'photoUrl',
           'accountStatus',
           'createdAt',
           'updatedAt'
@@ -681,6 +688,7 @@ service cloud.firestore {
           && data.displayName.size() <= 80
         ))
         && isValidOptionalNullableString(data, 'drivePhotoFileId', 200)
+        && isValidOptionalNullableString(data, 'photoUrl', 1000)
         && isValidAccountStatus(data.accountStatus)
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
@@ -1081,6 +1089,12 @@ service cloud.firestore {
           'senderUid',
           'recipientUid',
           'text',
+          'messageType',
+          'mediaUrl',
+          'mediaName',
+          'latitude',
+          'longitude',
+          'isLiveLocation',
           'status',
           'readBy',
           'createdAt',
@@ -1107,6 +1121,10 @@ service cloud.firestore {
         && data.text is string
         && data.text.trim().size() >= 1
         && data.text.size() <= 4000
+        && isValidOptionalString(data, 'messageType', 32)
+        && isValidOptionalString(data, 'mediaUrl', 2000)
+        && isValidOptionalString(data, 'mediaName', 255)
+        && (!('isLiveLocation' in data) || data.isLiveLocation is bool)
         && data.status is string
         && data.status in ['SENT', 'DELIVERED']
         && data.readBy is list
@@ -1270,7 +1288,12 @@ service cloud.firestore {
           'maintenanceMode',
           'updatedAt',
           'appNotice',
-          'maintenanceMessage'
+          'maintenanceMessage',
+          'callingEnabled',
+          'liveLocationEnabled',
+          'mediaSharingEnabled',
+          'primaryColorHex',
+          'minAppVersionCode'
         ])
         && hasRequiredFields([
           'requireApproval',
@@ -1282,6 +1305,11 @@ service cloud.firestore {
         && data.registrationEnabled is bool
         && data.messagingEnabled is bool
         && data.maintenanceMode is bool
+        && (!('callingEnabled' in data) || data.callingEnabled is bool)
+        && (!('liveLocationEnabled' in data) || data.liveLocationEnabled is bool)
+        && (!('mediaSharingEnabled' in data) || data.mediaSharingEnabled is bool)
+        && isValidOptionalString(data, 'primaryColorHex', 16)
+        && (!('minAppVersionCode' in data) || data.minAppVersionCode is int)
         && isValidOptionalString(data, 'appNotice', 500)
         && isValidOptionalString(data, 'maintenanceMessage', 500)
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
@@ -1407,6 +1435,7 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
           'uid',
           'driveFileId',
+          'driveEmail',
           'sizeBytes',
           'messageCount',
           'sha256Checksum',
@@ -1427,6 +1456,7 @@ service cloud.firestore {
         && data.driveFileId.size() >= 1
         && data.driveFileId.size() <= 200
         && data.driveFileId.matches('^[a-zA-Z0-9_-]+$')
+        && isValidOptionalString(data, 'driveEmail', 254)
         && data.sizeBytes is int
         && data.sizeBytes >= 0
         && data.sizeBytes <= 10737418240
@@ -1489,7 +1519,7 @@ service cloud.firestore {
     match /publicProfiles/{uid} {
       allow read: if isOwner()
         || isSelf(uid)
-        || (isApprovedUser() && resource != null && resource.data.get('accountStatus', '') == 'APPROVED');
+        || (isApprovedUser() && resource.data.accountStatus == 'APPROVED');
       allow create: if isValidPublicProfile(request.resource.data, uid)
         && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt))
         && (
@@ -1632,7 +1662,7 @@ service cloud.firestore {
     // Approved users may create/update ONLY their own outgoing blocks (blockerUid_blockedUid).
     match /userBlocks/{blockId} {
       allow list: if isOwner()
-        || (signedIn() && resource != null && resource.data.get('blockerUid', '') == request.auth.uid);
+        || (signedIn() && resource.data.blockerUid == request.auth.uid);
       allow get: if isOwner()
         || (
           signedIn()
@@ -1698,7 +1728,7 @@ service cloud.firestore {
     // Approved users can create tickets (OPEN) and reply to their own non-CLOSED tickets.
     match /supportTickets/{ticketId} {
       allow read: if isOwner()
-        || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
+        || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if isApprovedUser()
         && isValidSupportTicketCreate(request.resource.data, ticketId);
       allow update: if resource != null && (
@@ -1731,10 +1761,9 @@ service cloud.firestore {
       }
     }
 
-    // Global platform settings (signed-in users may read 'global' only; owner reads any and writes 'global').
-    // All 4 core booleans are required on BOTH create and update (no updatedByUid).
+    // Global platform settings (public read for 'global' non-secret flags so maintenance screen shows pre-login).
     match /systemSettings/{docId} {
-      allow read: if isOwner() || (signedIn() && docId == 'global');
+      allow read: if isOwner() || docId == 'global';
       allow create: if isOwner()
         && docId == 'global'
         && isValidSystemSettings(request.resource.data);
@@ -1752,16 +1781,15 @@ service cloud.firestore {
     }
 
     // Spark-mode owner notifications (instant, scheduled, auto, edit, delete).
-    // Approved users can read ONLY SENT notifications targeting ALL or their own uid.
+    // Direct field access ensures Firestore query analyzer accepts whereEqualTo queries.
     match /notifications/{notificationId} {
       allow read: if isOwner()
         || (
           isApprovedUser()
-          && resource != null
-          && resource.data.get('status', '') == 'SENT'
+          && resource.data.status == 'SENT'
           && (
-            resource.data.get('targetType', '') == 'ALL'
-            || resource.data.get('targetUid', '') == request.auth.uid
+            resource.data.targetType == 'ALL'
+            || resource.data.targetUid == request.auth.uid
           )
         );
       allow create: if isOwner()
@@ -1815,7 +1843,7 @@ service cloud.firestore {
     // Encrypted Google Drive backup metadata records (visible to owner or owning user).
     match /backupRecords/{recordId} {
       allow read: if isOwner()
-        || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
+        || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if isApprovedUser()
         && isValidBackupRecord(request.resource.data)
         && request.resource.data.uid == request.auth.uid
@@ -2016,10 +2044,18 @@ service cloud.firestore {
       allow delete: if isOwner() || (isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid));
 
       match /offerCandidates/{candidateId} {
-        allow read, create: if isApprovedUser();
+        allow read, create: if isApprovedUser()
+          && (
+            get(/databases/$(database)/documents/calls/$(callId)).data.callerUid == request.auth.uid
+            || get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid == request.auth.uid
+          );
       }
       match /answerCandidates/{candidateId} {
-        allow read, create: if isApprovedUser();
+        allow read, create: if isApprovedUser()
+          && (
+            get(/databases/$(database)/documents/calls/$(callId)).data.callerUid == request.auth.uid
+            || get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid == request.auth.uid
+          );
       }
     }
 

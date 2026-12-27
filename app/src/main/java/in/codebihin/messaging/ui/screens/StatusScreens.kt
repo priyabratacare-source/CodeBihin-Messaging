@@ -155,13 +155,44 @@ fun BlockedAccountScreen(reason: String, onContactMail: () -> Unit, onSignOut: (
 }
 
 @Composable
-fun MaintenanceScreen(onSignOut: () -> Unit) {
-    AccountStatusScaffold(
-        icon = Icons.Filled.Build,
-        tint = CodeBihinColors.PrimaryBlue,
-        bgTint = CodeBihinColors.PrimaryBlueLight,
-        title = "Maintenance Mode",
-        body = "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly.",
-        onSignOut = onSignOut
-    )
+fun MaintenanceScreen(
+    message: String = "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly.",
+    showSignOut: Boolean = true,
+    onSignOut: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            color = CodeBihinColors.PrimaryBlueLight,
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier.size(88.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Build, contentDescription = null, tint = CodeBihinColors.PrimaryBlue, modifier = Modifier.size(44.dp))
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        Text("Maintenance Mode", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            message.ifBlank { "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly." },
+            style = MaterialTheme.typography.bodyLarge,
+            color = CodeBihinColors.TextSecondary,
+            textAlign = TextAlign.Center
+        )
+        if (showSignOut) {
+            Spacer(Modifier.height(28.dp))
+            OutlinedButton(
+                onClick = onSignOut,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text("Sign Out") }
+        }
+    }
 }

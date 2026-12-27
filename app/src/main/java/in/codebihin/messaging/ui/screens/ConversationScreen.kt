@@ -1,6 +1,15 @@
 package `in`.codebihin.messaging.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,23 +19,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import `in`.codebihin.messaging.data.CodeBihinRepository
 import `in`.codebihin.messaging.data.DecryptedMessage
+import `in`.codebihin.messaging.data.SupabaseHelper
 import `in`.codebihin.messaging.ui.components.AvatarCircle
 import `in`.codebihin.messaging.ui.components.ErrorBanner
 import `in`.codebihin.messaging.ui.components.formatTimestamp
@@ -41,10 +58,16 @@ fun ConversationScreen(
     peerUid: String,
     peerName: String,
     myUid: String,
+    myName: String = "CodeBihin User",
     messagingEnabled: Boolean,
+    callingEnabled: Boolean = true,
+    liveLocationEnabled: Boolean = true,
+    mediaSharingEnabled: Boolean = true,
+    onStartCall: (callId: String, isVideo: Boolean) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onOpenBlockedUsers: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -59,6 +82,7 @@ fun ConversationScreen(
     var sending by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var menuExpanded by remember { mutableStateOf(false) }
+    var attachMenuExpanded by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var showBlockDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
@@ -83,7 +107,101 @@ fun ConversationScreen(
         loading = false
     }
 
-    // Periodic polling over authenticated HTTPS Cloud Function so KMS-decrypted messages stay current
+    fun sendMediaFromUri(uri: Uri, bucket: String, messageType: String) {
+        val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            errorMsg = "Could not read selected file."
+            return
+        }
+        if (bytes.size > 15 * 1024 * 1024) {
+            errorMsg = "File must be smaller than 15 MB."
+            return
+        }
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: if (messageType == "IMAGE") "photo.jpg" else "document.pdf"
+        sending = true; errorMsg = ""
+        scope.launch {
+            runCatching {
+                val uploaded = SupabaseHelper.uploadBytes(bucket, conversationId, fileName, mime, bytes)
+                CodeBihinRepository.sendRichMessage(
+                    peerUid = peerUid,
+                    text = if (messageType == "IMAGE") "Photo" else "File: $fileName",
+                    messageType = messageType,
+                    mediaUrl = uploaded.publicUrl,
+                    mediaName = fileName
+                )
+            }.onSuccess {
+                actionNotice = if (messageType == "IMAGE") "Photo sent via Supabase!" else "File sent via Supabase!"
+                refreshMessages()
+            }.onFailure { err ->
+                errorMsg = err.localizedMessage ?: "Upload failed."
+            }
+            sending = false
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) sendMediaFromUri(uri, "chat-media", "IMAGE")
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) sendMediaFromUri(uri, "chat-files", "FILE")
+    }
+
+    fun shareLiveLocationNow() {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val loc = runCatching {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            } else null
+        }.getOrNull()
+        if (loc == null) {
+            errorMsg = "Location unavailable. Turn on GPS and grant location permission."
+            return
+        }
+        sending = true; errorMsg = ""
+        scope.launch {
+            runCatching {
+                SupabaseHelper.upsertLiveLocation(
+                    roomId = conversationId,
+                    userId = myUid,
+                    displayName = myName,
+                    latitude = loc.latitude,
+                    longitude = loc.longitude,
+                    durationMinutes = 30,
+                    active = true
+                )
+                val mapsUrl = "https://maps.google.com/?q=${loc.latitude},${loc.longitude}"
+                CodeBihinRepository.sendRichMessage(
+                    peerUid = peerUid,
+                    text = "Live location shared (30 min): $mapsUrl",
+                    messageType = "LOCATION",
+                    mediaUrl = mapsUrl,
+                    latitude = loc.latitude,
+                    longitude = loc.longitude,
+                    isLiveLocation = true
+                )
+            }.onSuccess {
+                actionNotice = "Live location shared via Supabase!"
+                refreshMessages()
+            }.onFailure { err ->
+                errorMsg = err.localizedMessage ?: "Could not share location."
+            }
+            sending = false
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { res ->
+        if (res[Manifest.permission.ACCESS_FINE_LOCATION] == true || res[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+            shareLiveLocationNow()
+        } else {
+            errorMsg = "Location permission denied."
+        }
+    }
+
+    // Real-time refresh every 4s over Firestore
     LaunchedEffect(conversationId) {
         while (true) {
             refreshMessages()
@@ -130,6 +248,28 @@ fun ConversationScreen(
                     }
                 },
                 actions = {
+                    if (callingEnabled && !restricted && !blockedByMe) {
+                        IconButton(onClick = {
+                            scope.launch {
+                                runCatching {
+                                    CodeBihinRepository.startCall(peerUid, peerName, myName, isVideo = false)
+                                }.onSuccess { callId -> onStartCall(callId, false) }
+                                    .onFailure { errorMsg = it.localizedMessage ?: "Could not start call." }
+                            }
+                        }) {
+                            Icon(Icons.Filled.Call, contentDescription = "Voice Call")
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                runCatching {
+                                    CodeBihinRepository.startCall(peerUid, peerName, myName, isVideo = true)
+                                }.onSuccess { callId -> onStartCall(callId, true) }
+                                    .onFailure { errorMsg = it.localizedMessage ?: "Could not start video call." }
+                            }
+                        }) {
+                            Icon(Icons.Filled.Videocam, contentDescription = "Video Call")
+                        }
+                    }
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Options")
@@ -193,10 +333,44 @@ fun ConversationScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Box {
+                            IconButton(
+                                onClick = { attachMenuExpanded = true },
+                                enabled = messagingEnabled && !sending
+                            ) {
+                                Icon(Icons.Filled.AttachFile, contentDescription = "Attach", tint = CodeBihinColors.PrimaryBlue)
+                            }
+                            DropdownMenu(expanded = attachMenuExpanded, onDismissRequest = { attachMenuExpanded = false }) {
+                                if (mediaSharingEnabled) {
+                                    DropdownMenuItem(
+                                        text = { Text("Image (Supabase)") },
+                                        leadingIcon = { Icon(Icons.Filled.Image, null) },
+                                        onClick = { attachMenuExpanded = false; imagePicker.launch("image/*") }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("File / PDF (Supabase)") },
+                                        leadingIcon = { Icon(Icons.Filled.AttachFile, null) },
+                                        onClick = { attachMenuExpanded = false; filePicker.launch("*/*") }
+                                    )
+                                }
+                                if (liveLocationEnabled) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share Live Location") },
+                                        leadingIcon = { Icon(Icons.Filled.LocationOn, null) },
+                                        onClick = {
+                                            attachMenuExpanded = false
+                                            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                            if (hasFine) shareLiveLocationNow()
+                                            else locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                                        }
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = draft,
                             onValueChange = { draft = it },
@@ -233,7 +407,7 @@ fun ConversationScreen(
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = CodeBihinColors.PrimaryBlue
                             ),
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(46.dp)
                         ) {
                             if (sending) {
                                 CircularProgressIndicator(
@@ -439,6 +613,8 @@ fun ConversationScreen(
 
 @Composable
 private fun MessageBubble(msg: DecryptedMessage, isMine: Boolean) {
+    val context = LocalContext.current
+    val hasLink = msg.mediaUrl.isNotBlank()
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
@@ -451,14 +627,37 @@ private fun MessageBubble(msg: DecryptedMessage, isMine: Boolean) {
                 bottomStart = if (isMine) 18.dp else 4.dp,
                 bottomEnd = if (isMine) 4.dp else 18.dp
             ),
-            modifier = Modifier.widthIn(max = 290.dp)
+            modifier = Modifier
+                .widthIn(max = 290.dp)
+                .then(
+                    if (hasLink) Modifier.clickable {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(msg.mediaUrl)))
+                        }
+                    } else Modifier
+                )
         ) {
-            Text(
-                text = msg.text,
-                color = if (isMine) Color.White else CodeBihinColors.TextPrimary,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (msg.messageType != "TEXT") {
+                    Text(
+                        text = when (msg.messageType) {
+                            "IMAGE" -> "📷 Photo (tap to open)"
+                            "FILE" -> "📎 File: ${msg.mediaName.ifBlank { "Document" }} (tap to open)"
+                            "LOCATION" -> if (msg.isLiveLocation) "📍 Live Location (tap for Maps)" else "📍 Location (tap for Maps)"
+                            else -> msg.messageType
+                        },
+                        color = if (isMine) Color.White.copy(alpha = 0.9f) else CodeBihinColors.PrimaryBlueDark,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text(
+                    text = msg.text,
+                    color = if (isMine) Color.White else CodeBihinColors.TextPrimary,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
         }
         Spacer(Modifier.height(2.dp))
         Row(

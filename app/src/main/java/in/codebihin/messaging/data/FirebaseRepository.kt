@@ -158,7 +158,15 @@ object CodeBihinRepository {
             requireApproval = snap.getBoolean("requireApproval") ?: true,
             registrationEnabled = snap.getBoolean("registrationEnabled") ?: true,
             messagingEnabled = snap.getBoolean("messagingEnabled") ?: true,
-            maintenanceMode = snap.getBoolean("maintenanceMode") ?: false
+            maintenanceMode = snap.getBoolean("maintenanceMode") ?: false,
+            maintenanceMessage = snap.getString("maintenanceMessage")
+                ?: "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly.",
+            appNotice = snap.getString("appNotice").orEmpty(),
+            callingEnabled = snap.getBoolean("callingEnabled") ?: true,
+            liveLocationEnabled = snap.getBoolean("liveLocationEnabled") ?: true,
+            mediaSharingEnabled = snap.getBoolean("mediaSharingEnabled") ?: true,
+            primaryColorHex = snap.getString("primaryColorHex") ?: "#1565D8",
+            minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt()
         )
     }
 
@@ -281,6 +289,7 @@ object CodeBihinRepository {
                     phonePacket = d["phonePacket"] as? String ?: "",
                     phoneVerified = d["phoneVerified"] as? Boolean ?: false,
                     drivePhotoFileId = d["drivePhotoFileId"] as? String ?: "",
+                    photoUrl = d["photoUrl"] as? String ?: "",
                     accountStatus = AccountStatus.from(d["accountStatus"] as? String),
                     blockReason = d["blockReason"] as? String ?: "",
                     suspendReason = d["suspendReason"] as? String ?: "",
@@ -310,7 +319,15 @@ object CodeBihinRepository {
                     requireApproval = snap.getBoolean("requireApproval") ?: true,
                     registrationEnabled = snap.getBoolean("registrationEnabled") ?: true,
                     messagingEnabled = snap.getBoolean("messagingEnabled") ?: true,
-                    maintenanceMode = snap.getBoolean("maintenanceMode") ?: false
+                    maintenanceMode = snap.getBoolean("maintenanceMode") ?: false,
+                    maintenanceMessage = snap.getString("maintenanceMessage")
+                        ?: "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly.",
+                    appNotice = snap.getString("appNotice").orEmpty(),
+                    callingEnabled = snap.getBoolean("callingEnabled") ?: true,
+                    liveLocationEnabled = snap.getBoolean("liveLocationEnabled") ?: true,
+                    mediaSharingEnabled = snap.getBoolean("mediaSharingEnabled") ?: true,
+                    primaryColorHex = snap.getString("primaryColorHex") ?: "#1565D8",
+                    minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt()
                 )
             )
         }
@@ -439,6 +456,7 @@ object CodeBihinRepository {
                     BackupRecord(
                         backupId = doc.id,
                         driveFileId = doc.getString("driveFileId") ?: "",
+                        driveEmail = doc.getString("driveEmail") ?: "",
                         sizeBytes = doc.getLong("sizeBytes") ?: 0L,
                         messageCount = (doc.getLong("messageCount") ?: 0L).toInt(),
                         encryptionMethod = doc.getString("encryptionMethod") ?: "AES-256-GCM",
@@ -570,7 +588,13 @@ object CodeBihinRepository {
                 recipientUid = d.getString("recipientUid") ?: "",
                 text = d.getString("text") ?: "",
                 status = if (peerUid.isNotEmpty() && peerUid in readBy) "READ" else (d.getString("status") ?: "DELIVERED"),
-                createdAtMs = ms
+                createdAtMs = ms,
+                messageType = d.getString("messageType") ?: "TEXT",
+                mediaUrl = d.getString("mediaUrl") ?: "",
+                mediaName = d.getString("mediaName") ?: "",
+                latitude = d.getDouble("latitude"),
+                longitude = d.getDouble("longitude"),
+                isLiveLocation = d.getBoolean("isLiveLocation") ?: false
             )
         }
 
@@ -589,8 +613,28 @@ object CodeBihinRepository {
     }
 
     suspend fun sendEncryptedMessage(peerUid: String, text: String) {
+        sendRichMessage(peerUid = peerUid, text = text, messageType = "TEXT")
+    }
+
+    suspend fun sendRichMessage(
+        peerUid: String,
+        text: String,
+        messageType: String = "TEXT",
+        mediaUrl: String = "",
+        mediaName: String = "",
+        latitude: Double? = null,
+        longitude: Double? = null,
+        isLiveLocation: Boolean = false
+    ) {
         val myUid = currentUser?.uid ?: error("Not signed in.")
-        val clean = text.trim()
+        val clean = text.trim().ifBlank {
+            when (messageType) {
+                "IMAGE" -> "Image attachment"
+                "FILE" -> "File: ${mediaName.ifBlank { "attachment" }}"
+                "LOCATION" -> if (isLiveLocation) "Live location shared" else "Location shared"
+                else -> ""
+            }
+        }
         require(clean.isNotEmpty() && clean.length <= 4000) { "Message must be between 1 and 4000 characters." }
 
         val convId = pairId(myUid, peerUid)
@@ -598,24 +642,37 @@ object CodeBihinRepository {
         val msgRef = convRef.collection("messages").document()
         val nowMs = System.currentTimeMillis()
 
-        msgRef.set(
-            mapOf(
-                "messageId" to msgRef.id,
-                "conversationId" to convId,
-                "senderUid" to myUid,
-                "recipientUid" to peerUid,
-                "text" to clean,
-                "status" to "DELIVERED",
-                "readBy" to listOf(myUid),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "createdAtMs" to nowMs
-            )
-        ).await()
+        val payload = hashMapOf<String, Any>(
+            "messageId" to msgRef.id,
+            "conversationId" to convId,
+            "senderUid" to myUid,
+            "recipientUid" to peerUid,
+            "text" to clean,
+            "messageType" to messageType,
+            "status" to "DELIVERED",
+            "readBy" to listOf(myUid),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "createdAtMs" to nowMs
+        )
+        if (mediaUrl.isNotBlank()) payload["mediaUrl"] = mediaUrl.take(2000)
+        if (mediaName.isNotBlank()) payload["mediaName"] = mediaName.take(255)
+        if (latitude != null && longitude != null) {
+            payload["latitude"] = latitude
+            payload["longitude"] = longitude
+            payload["isLiveLocation"] = isLiveLocation
+        }
+        msgRef.set(payload).await()
 
+        val preview = when (messageType) {
+            "IMAGE" -> "Photo"
+            "FILE" -> "File: ${mediaName.ifBlank { "document" }}"
+            "LOCATION" -> if (isLiveLocation) "Live location" else "Location"
+            else -> clean
+        }
         convRef.update(
             mapOf(
                 "hasMessages" to true,
-                "lastMessageText" to clean.take(120),
+                "lastMessageText" to preview.take(120),
                 "lastSenderUid" to myUid,
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "lastMessageAtMs" to nowMs,
@@ -723,7 +780,8 @@ object CodeBihinRepository {
             else DirectoryUser(
                 uid = d.id,
                 displayName = d.getString("displayName") ?: "CodeBihin User",
-                drivePhotoFileId = d.getString("drivePhotoFileId") ?: ""
+                drivePhotoFileId = d.getString("drivePhotoFileId") ?: "",
+                photoUrl = d.getString("photoUrl") ?: ""
             )
         }
     }
@@ -742,6 +800,18 @@ object CodeBihinRepository {
             SetOptions.merge()
         ).await()
         user.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(clean).build()).await()
+    }
+
+    suspend fun updateProfilePhotoUrl(photoUrl: String) {
+        val uid = currentUser?.uid ?: error("Not signed in.")
+        val clean = photoUrl.trim().take(1000)
+        db.collection("users").document(uid).update(
+            mapOf("photoUrl" to clean, "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        db.collection("publicProfiles").document(uid).set(
+            mapOf("uid" to uid, "photoUrl" to clean, "updatedAt" to FieldValue.serverTimestamp()),
+            SetOptions.merge()
+        ).await()
     }
 
     suspend fun updateNotificationPreferences(prefs: NotificationPreferences) {
@@ -769,6 +839,62 @@ object CodeBihinRepository {
                 )
             ).await()
         }
+    }
+
+    // --- 1-to-1 WebRTC Call Signaling (Free Firestore) ---
+
+    data class IncomingCall(
+        val callId: String,
+        val callerUid: String,
+        val callerName: String,
+        val isVideo: Boolean
+    )
+
+    suspend fun startCall(calleeUid: String, calleeName: String, callerName: String, isVideo: Boolean): String {
+        val uid = currentUser?.uid ?: error("Not signed in.")
+        val ref = db.collection("calls").document()
+        ref.set(
+            mapOf(
+                "callId" to ref.id,
+                "callerUid" to uid,
+                "callerName" to callerName.ifBlank { "CodeBihin User" },
+                "calleeUid" to calleeUid,
+                "calleeName" to calleeName.ifBlank { "CodeBihin User" },
+                "isVideo" to isVideo,
+                "status" to "RINGING",
+                "createdAtMs" to System.currentTimeMillis()
+            )
+        ).await()
+        return ref.id
+    }
+
+    suspend fun updateCallStatus(callId: String, status: String) {
+        runCatching {
+            db.collection("calls").document(callId).update(
+                mapOf("status" to status, "updatedAtMs" to System.currentTimeMillis())
+            ).await()
+        }
+    }
+
+    fun listenIncomingCalls(uid: String, onCall: (IncomingCall?) -> Unit): ListenerRegistration {
+        return db.collection("calls")
+            .whereEqualTo("calleeUid", uid)
+            .whereEqualTo("status", "RINGING")
+            .addSnapshotListener { snap, _ ->
+                val doc = snap?.documents?.firstOrNull()
+                if (doc == null) {
+                    onCall(null)
+                } else {
+                    onCall(
+                        IncomingCall(
+                            callId = doc.id,
+                            callerUid = doc.getString("callerUid").orEmpty(),
+                            callerName = doc.getString("callerName") ?: "CodeBihin User",
+                            isVideo = doc.getBoolean("isVideo") ?: false
+                        )
+                    )
+                }
+            }
     }
 
     // --- Support Tickets (Firebase-only, NO SMTP) ---
@@ -837,21 +963,22 @@ object CodeBihinRepository {
         driveFileId: String,
         sizeBytes: Long,
         messageCount: Int,
-        sha256Checksum: String
+        sha256Checksum: String,
+        driveEmail: String = ""
     ) {
         val uid = currentUser?.uid ?: return
-        db.collection("backupRecords").add(
-            mapOf(
-                "uid" to uid,
-                "driveFileId" to driveFileId,
-                "sizeBytes" to sizeBytes,
-                "messageCount" to messageCount,
-                "sha256Checksum" to sha256Checksum,
-                "encryptionMethod" to "AES-256-GCM",
-                "status" to "COMPLETED",
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val payload = hashMapOf<String, Any>(
+            "uid" to uid,
+            "driveFileId" to driveFileId,
+            "sizeBytes" to sizeBytes,
+            "messageCount" to messageCount,
+            "sha256Checksum" to sha256Checksum,
+            "encryptionMethod" to "AES-256-GCM",
+            "status" to "COMPLETED",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (driveEmail.isNotBlank()) payload["driveEmail"] = driveEmail.trim().lowercase()
+        db.collection("backupRecords").add(payload).await()
     }
 
     fun syncDeviceToken() {

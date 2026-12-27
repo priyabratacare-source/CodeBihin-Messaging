@@ -11,6 +11,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
@@ -25,27 +27,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import `in`.codebihin.messaging.data.ConversationItem
+import `in`.codebihin.messaging.data.GroupItem
 import `in`.codebihin.messaging.ui.components.AvatarCircle
 import `in`.codebihin.messaging.ui.components.EmptyPlaceholder
 import `in`.codebihin.messaging.ui.components.ErrorBanner
+import `in`.codebihin.messaging.ui.components.InfoBanner
 import `in`.codebihin.messaging.ui.components.formatTimestamp
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 
 @Composable
 fun MainDashboardScreen(
     conversations: List<ConversationItem>,
+    groups: List<GroupItem> = emptyList(),
     loading: Boolean,
     errorMessage: String,
     messagingEnabled: Boolean,
+    appNotice: String = "",
     notificationCount: Int = 0,
     onRefresh: () -> Unit,
     onOpenConversation: (ConversationItem) -> Unit,
+    onOpenGroup: (GroupItem) -> Unit = {},
+    onCreateGroup: () -> Unit = {},
     onOpenContacts: () -> Unit,
     onOpenNotifications: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Chats, 1 = Groups
 
     val filtered = remember(conversations, searchQuery) {
         if (searchQuery.isBlank()) conversations
@@ -54,26 +63,42 @@ fun MainDashboardScreen(
                 it.lastMessagePreview.contains(searchQuery, ignoreCase = true)
         }
     }
+    val filteredGroups = remember(groups, searchQuery) {
+        if (searchQuery.isBlank()) groups
+        else groups.filter {
+            it.name.contains(searchQuery, ignoreCase = true) ||
+                it.lastMessagePreview.contains(searchQuery, ignoreCase = true)
+        }
+    }
 
     Scaffold(
         containerColor = CodeBihinColors.PrimaryBlue,
         floatingActionButton = {
             FloatingActionButton(
-                onClick = onOpenContacts,
+                onClick = if (selectedTab == 1) onCreateGroup else onOpenContacts,
                 containerColor = CodeBihinColors.PrimaryBlue,
                 contentColor = Color.White,
                 shape = CircleShape
             ) {
-                Icon(Icons.Filled.AddComment, contentDescription = "New conversation")
+                Icon(
+                    if (selectedTab == 1) Icons.Filled.GroupAdd else Icons.Filled.AddComment,
+                    contentDescription = if (selectedTab == 1) "Create group" else "New conversation"
+                )
             }
         },
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
                 NavigationBarItem(
-                    selected = true,
-                    onClick = { onRefresh() },
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0; onRefresh() },
                     icon = { Icon(Icons.Filled.ChatBubbleOutline, null) },
                     label = { Text("Chats") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1; onRefresh() },
+                    icon = { Icon(Icons.Filled.Groups, null) },
+                    label = { Text("Groups") }
                 )
                 NavigationBarItem(
                     selected = false,
@@ -127,12 +152,15 @@ fun MainDashboardScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "Chats",
+                            if (selectedTab == 1) "Groups" else "Chats",
                             style = MaterialTheme.typography.headlineLarge,
                             color = Color.White
                         )
                     }
                     Row {
+                        IconButton(onClick = onCreateGroup) {
+                            Icon(Icons.Filled.GroupAdd, contentDescription = "Create Group", tint = Color.White)
+                        }
                         IconButton(onClick = onOpenNotifications) {
                             BadgedBox(badge = {
                                 if (notificationCount > 0) Badge { Text(notificationCount.coerceAtMost(99).toString()) }
@@ -150,7 +178,7 @@ fun MainDashboardScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search conversations…") },
+                        placeholder = { Text(if (selectedTab == 1) "Search groups…" else "Search conversations…") },
                         singleLine = true,
                         shape = RoundedCornerShape(24.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -175,18 +203,29 @@ fun MainDashboardScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "${filtered.size} Chats",
+                            if (selectedTab == 1) "${filteredGroups.size} Groups" else "${filtered.size} Chats",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        TextButton(onClick = onRefresh) {
-                            Text("Refresh", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (selectedTab == 1) {
+                                TextButton(onClick = onCreateGroup) {
+                                    Text("+ New Group", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            TextButton(onClick = onRefresh) {
+                                Text("Refresh", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
+                    }
+
+                    if (appNotice.isNotBlank()) {
+                        InfoBanner(appNotice, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
 
                     if (!messagingEnabled) {
@@ -206,29 +245,81 @@ fun MainDashboardScreen(
 
                     ErrorBanner(errorMessage, modifier = Modifier.padding(horizontal = 16.dp))
 
-                    when {
-                        loading && conversations.isEmpty() -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = CodeBihinColors.PrimaryBlue)
-                            }
-                        }
-                        filtered.isEmpty() -> {
+                    if (selectedTab == 1) {
+                        if (filteredGroups.isEmpty()) {
                             EmptyPlaceholder(
-                                icon = Icons.Filled.ChatBubbleOutline,
-                                title = if (searchQuery.isBlank()) "No conversations yet" else "No matching chats",
-                                subtitle = "Tap Contacts to find registered CodeBihin users and start messaging.",
-                                actionLabel = "Open Contacts",
-                                onAction = onOpenContacts
+                                icon = Icons.Filled.Groups,
+                                title = if (searchQuery.isBlank()) "No groups yet" else "No matching groups",
+                                subtitle = "Create a WhatsApp-style group with admins, polls, invite links, and media sharing.",
+                                actionLabel = "Create Group",
+                                onAction = onCreateGroup
                             )
-                        }
-                        else -> {
+                        } else {
                             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                items(filtered, key = { it.conversationId }) { item ->
-                                    ConversationRow(item = item, onClick = { onOpenConversation(item) })
+                                items(filteredGroups, key = { it.groupId }) { g ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenGroup(g) }
+                                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AvatarCircle(
+                                            name = g.name,
+                                            size = 50.dp,
+                                            backgroundColor = Color(0xFFE6F8F7),
+                                            contentColor = Color(0xFF0B4447)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(g.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                "${g.memberCount} members • ${g.lastMessagePreview.ifBlank { "Tap to open group" }}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = CodeBihinColors.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            formatTimestamp(g.lastMessageAtMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CodeBihinColors.TextSecondary
+                                        )
+                                    }
                                     HorizontalDivider(
                                         color = CodeBihinColors.BorderLight.copy(alpha = 0.6f),
                                         modifier = Modifier.padding(start = 82.dp, end = 16.dp)
                                     )
+                                }
+                            }
+                        }
+                    } else {
+                        when {
+                            loading && conversations.isEmpty() -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = CodeBihinColors.PrimaryBlue)
+                                }
+                            }
+                            filtered.isEmpty() -> {
+                                EmptyPlaceholder(
+                                    icon = Icons.Filled.ChatBubbleOutline,
+                                    title = if (searchQuery.isBlank()) "No conversations yet" else "No matching chats",
+                                    subtitle = "Tap Contacts to find registered CodeBihin users and start messaging.",
+                                    actionLabel = "Open Contacts",
+                                    onAction = onOpenContacts
+                                )
+                            }
+                            else -> {
+                                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                    items(filtered, key = { it.conversationId }) { item ->
+                                        ConversationRow(item = item, onClick = { onOpenConversation(item) })
+                                        HorizontalDivider(
+                                            color = CodeBihinColors.BorderLight.copy(alpha = 0.6f),
+                                            modifier = Modifier.padding(start = 82.dp, end = 16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
