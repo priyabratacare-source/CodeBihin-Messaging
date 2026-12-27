@@ -35,6 +35,7 @@ fun ActiveCallScreen(
     peerName: String,
     isVideo: Boolean,
     isIncoming: Boolean,
+    isOnline: Boolean = true,
     onEndCall: () -> Unit
 ) {
     val context = LocalContext.current
@@ -46,18 +47,31 @@ fun ActiveCallScreen(
     var speakerOn by remember { mutableStateOf(isVideo || prefs.getBoolean("default_speaker", false)) }
     var cameraOff by remember { mutableStateOf(!isVideo) }
     var elapsedSec by remember { mutableIntStateOf(0) }
+    var callError by remember { mutableStateOf("") }
+    var listenerKey by remember { mutableIntStateOf(0) }
 
-    // Live signaling listener
-    DisposableEffect(callId) {
+    // Resilient isolated signaling listener — auto-retries on reconnect without crashing
+    DisposableEffect(callId, listenerKey) {
         val reg = FirebaseFirestore.getInstance().collection("calls").document(callId)
-            .addSnapshotListener { snap, _ ->
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    callError = if (!isOnline) "Network lost — reconnecting…" else "Call sync interrupted. Tap Reconnect."
+                    return@addSnapshotListener
+                }
+                callError = ""
                 val remoteStatus = snap?.getString("status") ?: return@addSnapshotListener
                 status = remoteStatus
                 if (remoteStatus == "ENDED" || remoteStatus == "REJECTED") {
                     onEndCall()
                 }
             }
-        onDispose { reg.remove() }
+        onDispose { runCatching { reg.remove() } }
+    }
+
+    LaunchedEffect(isOnline) {
+        if (isOnline && callError.isNotBlank()) {
+            listenerKey++
+        }
     }
 
     LaunchedEffect(status) {
@@ -96,13 +110,35 @@ fun ActiveCallScreen(
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        if (isVideo) "VIDEO CALL • WebRTC Signaling" else "VOICE CALL • WebRTC Signaling",
+                        if (isVideo) "VIDEO CALL • Separate Signaling Engine" else "VOICE CALL • Separate Signaling Engine",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF99F6E4),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
-                Spacer(Modifier.height(36.dp))
+                if (!isOnline || callError.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(color = Color(0xFF7F1D1D).copy(alpha = 0.7f), shape = RoundedCornerShape(12.dp)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                if (!isOnline) "Offline — auto-reconnecting…" else callError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                            TextButton(
+                                onClick = { callError = ""; listenerKey++ },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("Retry", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(30.dp))
                 Box(
                     modifier = Modifier
                         .size(116.dp)
@@ -126,10 +162,11 @@ fun ActiveCallScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    when (status) {
-                        "CONNECTED" -> "Connected • $timerText"
-                        "RINGING" -> if (isIncoming) "Incoming call…" else "Ringing…"
-                        "CALLING" -> "Calling via Firestore WebRTC signaling…"
+                    when {
+                        !isOnline -> "Reconnecting…"
+                        status == "CONNECTED" -> "Connected • $timerText"
+                        status == "RINGING" -> if (isIncoming) "Incoming call…" else "Ringing…"
+                        status == "CALLING" -> "Calling via Firestore WebRTC signaling…"
                         else -> status
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -151,7 +188,7 @@ fun ActiveCallScreen(
                         FloatingActionButton(
                             onClick = {
                                 scope.launch {
-                                    CodeBihinRepository.updateCallStatus(callId, "REJECTED")
+                                    runCatching { CodeBihinRepository.updateCallStatus(callId, "REJECTED") }
                                     onEndCall()
                                 }
                             },
@@ -162,7 +199,10 @@ fun ActiveCallScreen(
                         ) { Icon(Icons.Filled.CallEnd, "Decline") }
                         FloatingActionButton(
                             onClick = {
-                                scope.launch { CodeBihinRepository.updateCallStatus(callId, "CONNECTED") }
+                                scope.launch {
+                                    runCatching { CodeBihinRepository.updateCallStatus(callId, "CONNECTED") }
+                                        .onFailure { callError = "Offline — reconnect to accept call." }
+                                }
                             },
                             containerColor = Color(0xFF10B981),
                             contentColor = Color.White,
@@ -221,7 +261,7 @@ fun ActiveCallScreen(
                     FloatingActionButton(
                         onClick = {
                             scope.launch {
-                                CodeBihinRepository.updateCallStatus(callId, "ENDED")
+                                runCatching { CodeBihinRepository.updateCallStatus(callId, "ENDED") }
                                 onEndCall()
                             }
                         },

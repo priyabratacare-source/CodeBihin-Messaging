@@ -156,6 +156,8 @@ private fun CodeBihinApp(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("codebihin_state", Context.MODE_PRIVATE) }
 
+    val isOnline by remember(context) { NetworkMonitor.observeOnline(context) }.collectAsState(initial = true)
+    var dynamicScreens by remember(context) { mutableStateOf(DynamicUiEngine.loadCache(context)) }
     var showSplash by remember { mutableStateOf(true) }
     var firebaseUser by remember { mutableStateOf(CodeBihinRepository.currentUser) }
     var profile by remember { mutableStateOf<UserProfile?>(null) }
@@ -194,9 +196,11 @@ private fun CodeBihinApp(
             }
         }
         val settingsListener = CodeBihinRepository.listenSystemSettings { settings = it }
+        val dibListener = DynamicUiEngine.listenPublishedScreens(context) { dynamicScreens = it }
         onDispose {
             CodeBihinRepository.removeAuthListener(authListener)
             settingsListener.remove()
+            dibListener.remove()
         }
     }
 
@@ -387,9 +391,17 @@ private fun CodeBihinApp(
         }
     }
 
+    var prevOnline by remember { mutableStateOf(isOnline) }
     LaunchedEffect(currentProfile.uid) {
         refreshConversations()
         CodeBihinRepository.setPresence(true)
+    }
+    LaunchedEffect(isOnline) {
+        if (isOnline && !prevOnline) {
+            refreshConversations()
+            CodeBihinRepository.setPresence(true)
+        }
+        prevOnline = isOnline
     }
 
     DisposableEffect(currentProfile.uid) {
@@ -466,6 +478,7 @@ private fun CodeBihinApp(
                 AppDestination.CreateGroup,
                 is AppDestination.GroupChat -> AppDestination.Chats
                 is AppDestination.GroupInfo -> AppDestination.Chats
+                is AppDestination.DynamicPage -> AppDestination.Chats
                 AppDestination.Chats -> AppDestination.Chats
             }
         }
@@ -480,6 +493,8 @@ private fun CodeBihinApp(
             messagingEnabled = settings.messagingEnabled,
             appNotice = if (liveConfig.bannerEnabled && liveConfig.appNotice.isNotBlank()) liveConfig.appNotice else settings.appNotice,
             liveConfig = liveConfig,
+            dynamicScreens = dynamicScreens,
+            isOnline = isOnline,
             notificationCount = ownerNotifications.size,
             onRefresh = ::refreshConversations,
             onOpenConversation = { item ->
@@ -496,7 +511,8 @@ private fun CodeBihinApp(
             onCreateGroup = { destination = AppDestination.CreateGroup },
             onOpenContacts = { destination = AppDestination.Contacts },
             onOpenNotifications = { destination = AppDestination.Notifications },
-            onOpenSettings = { destination = AppDestination.Settings }
+            onOpenSettings = { destination = AppDestination.Settings },
+            onOpenDynamicScreen = { dyn -> destination = AppDestination.DynamicPage(dyn.screenId) }
         )
 
         AppDestination.Notifications -> NotificationsScreen(
@@ -560,6 +576,7 @@ private fun CodeBihinApp(
             peerName = dest.peerName,
             isVideo = dest.isVideo,
             isIncoming = dest.isIncoming,
+            isOnline = isOnline,
             onEndCall = {
                 incomingCall = null
                 destination = AppDestination.Chats
@@ -607,6 +624,7 @@ private fun CodeBihinApp(
             groupName = dest.groupName,
             myUid = currentProfile.uid,
             myName = currentProfile.displayName,
+            isOnline = isOnline,
             groupRepository = groupRepo,
             onBack = {
                 refreshConversations()
@@ -622,7 +640,32 @@ private fun CodeBihinApp(
             onLeftGroup = {
                 refreshConversations()
                 destination = AppDestination.Chats
+            },
+            onMessageMember = { peerUid, peerName ->
+                scope.launch {
+                    runCatching {
+                        CodeBihinRepository.createOrGetConversation(peerUid, currentProfile.displayName)
+                    }.onSuccess { conv ->
+                        destination = AppDestination.Conversation(conv.conversationId, peerUid, peerName, conv.peerPhotoDriveId)
+                    }
+                }
             }
         )
+        is AppDestination.DynamicPage -> {
+            val dyn = dynamicScreens.firstOrNull { it.screenId == dest.screenId }
+            if (dyn == null) {
+                LaunchedEffect(dest.screenId) { destination = AppDestination.Chats }
+            } else {
+                DynamicScreenView(
+                    screen = dyn,
+                    isOnline = isOnline,
+                    onBack = { destination = AppDestination.Chats },
+                    onOpenScreen = { nextId -> destination = AppDestination.DynamicPage(nextId) },
+                    onOpenChats = { destination = AppDestination.Chats },
+                    onOpenContacts = { destination = AppDestination.Contacts },
+                    onOpenSettings = { destination = AppDestination.Settings }
+                )
+            }
+        }
     }
 }

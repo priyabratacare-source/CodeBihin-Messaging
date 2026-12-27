@@ -260,6 +260,49 @@ class GroupRepository(
         }.sortedWith(compareBy({ it.role.ordinal }, { it.displayName }))
     }
 
+    suspend fun getGroup(groupId: String): GroupItem? {
+        val doc = db.collection("groups").document(groupId).get().await()
+        if (!doc.exists()) return null
+        return GroupItem(
+            groupId = doc.id,
+            name = doc.getString("name").orEmpty(),
+            description = doc.getString("description").orEmpty(),
+            photoUrl = doc.getString("photoUrl").orEmpty(),
+            ownerId = doc.getString("ownerId").orEmpty(),
+            createdAtMs = doc.getLong("createdAtMs") ?: 0L,
+            privacy = doc.getString("privacy") ?: "PRIVATE",
+            memberCount = (doc.getLong("memberCount") ?: 1L).toInt(),
+            memberIds = (doc.get("memberIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        )
+    }
+
+    suspend fun addMember(groupId: String, user: DirectoryUser) {
+        val gRef = db.collection("groups").document(groupId)
+        val mRef = gRef.collection("members").document(user.uid)
+        val existing = mRef.get().await()
+        if (existing.exists()) return
+        mRef.set(
+            mapOf(
+                "userId" to user.uid,
+                "displayName" to user.displayName,
+                "photoUrl" to user.photoUrl,
+                "role" to GroupRole.MEMBER.raw,
+                "status" to "ACTIVE",
+                "muted" to false,
+                "restricted" to false,
+                "joinedAtMs" to System.currentTimeMillis()
+            )
+        ).await()
+        gRef.update(
+            mapOf(
+                "memberIds" to FieldValue.arrayUnion(user.uid),
+                "memberCount" to FieldValue.increment(1),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        logAudit(groupId, "MEMBER_ADDED", user.uid, "Added ${user.displayName}")
+    }
+
     suspend fun updateMemberRole(groupId: String, targetUid: String, newRole: GroupRole) {
         db.collection("groups").document(groupId)
             .collection("members").document(targetUid)
@@ -267,16 +310,38 @@ class GroupRepository(
         logAudit(groupId, "ROLE_CHANGED", targetUid, "Set role to ${newRole.raw}")
     }
 
+    suspend fun restrictMember(groupId: String, targetUid: String, restricted: Boolean) {
+        db.collection("groups").document(groupId)
+            .collection("members").document(targetUid)
+            .update(
+                mapOf(
+                    "restricted" to restricted,
+                    "role" to if (restricted) GroupRole.RESTRICTED.raw else GroupRole.MEMBER.raw
+                )
+            ).await()
+        logAudit(groupId, if (restricted) "MEMBER_RESTRICTED" else "MEMBER_UNRESTRICTED", targetUid, "Restricted=$restricted")
+    }
+
     suspend fun removeMember(groupId: String, targetUid: String) {
         val gRef = db.collection("groups").document(groupId)
-        gRef.collection("members").document(targetUid).delete().await()
+        // Log & update parent memberIds BEFORE deleting membership doc so non-admin self-leave succeeds under Firestore rules
+        logAudit(groupId, if (targetUid == myUid) "MEMBER_LEFT" else "MEMBER_REMOVED", targetUid, if (targetUid == myUid) "Left group" else "Removed from group")
         gRef.update(
             mapOf(
                 "memberIds" to FieldValue.arrayRemove(targetUid),
-                "memberCount" to FieldValue.increment(-1)
+                "memberCount" to FieldValue.increment(-1),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
-        logAudit(groupId, "MEMBER_REMOVED", targetUid, "Removed from group")
+        gRef.collection("members").document(targetUid).delete().await()
+    }
+
+    suspend fun reportGroup(groupId: String, reason: String) {
+        logAudit(groupId, "GROUP_REPORTED", groupId, reason.ifBlank { "Reported by member" }.take(300))
+    }
+
+    suspend fun deleteGroup(groupId: String) {
+        db.collection("groups").document(groupId).delete().await()
     }
 
     suspend fun createInviteLink(groupId: String): String {

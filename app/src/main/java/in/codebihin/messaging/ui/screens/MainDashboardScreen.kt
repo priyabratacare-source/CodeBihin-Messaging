@@ -14,9 +14,11 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import `in`.codebihin.messaging.data.ConversationItem
+import `in`.codebihin.messaging.data.DibScreen
 import `in`.codebihin.messaging.data.GroupItem
 import `in`.codebihin.messaging.data.LiveUiConfig
 import `in`.codebihin.messaging.ui.components.AvatarCircle
@@ -45,6 +48,8 @@ fun MainDashboardScreen(
     messagingEnabled: Boolean,
     appNotice: String = "",
     liveConfig: LiveUiConfig = LiveUiConfig(),
+    dynamicScreens: List<DibScreen> = emptyList(),
+    isOnline: Boolean = true,
     notificationCount: Int = 0,
     onRefresh: () -> Unit,
     onOpenConversation: (ConversationItem) -> Unit,
@@ -52,12 +57,20 @@ fun MainDashboardScreen(
     onCreateGroup: () -> Unit = {},
     onOpenContacts: () -> Unit,
     onOpenNotifications: () -> Unit = {},
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenDynamicScreen: (DibScreen) -> Unit = {}
 ) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Chats, 1 = Groups
+    var moreMenuOpen by remember { mutableStateOf(false) }
     val headerColor = liveConfig.primaryColor
+    val bottomDynamicScreens = remember(dynamicScreens) {
+        dynamicScreens.filter { it.status == "PUBLISHED" && it.navLocation == "bottom" }.take(2)
+    }
+    val menuDynamicScreens = remember(dynamicScreens) {
+        dynamicScreens.filter { it.status == "PUBLISHED" && it.navLocation in setOf("menu", "side", "top") }
+    }
 
     val filtered = remember(conversations, searchQuery) {
         if (searchQuery.isBlank()) conversations
@@ -96,7 +109,7 @@ fun MainDashboardScreen(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0; onRefresh() },
                         icon = { Icon(Icons.Filled.ChatBubbleOutline, null) },
-                        label = { Text("Chats") }
+                        label = { Text("Chats", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
                 if (liveConfig.navShowGroups && liveConfig.featureGroups) {
@@ -104,18 +117,27 @@ fun MainDashboardScreen(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1; onRefresh() },
                         icon = { Icon(Icons.Filled.Groups, null) },
-                        label = { Text("Groups") }
+                        label = { Text("Groups", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
-                if (liveConfig.navShowContacts && liveConfig.featureContacts) {
+                // CB-DIB dynamic bottom-navigation screens (e.g., "CodeBihin Services")
+                bottomDynamicScreens.forEach { dyn ->
+                    NavigationBarItem(
+                        selected = false,
+                        onClick = { onOpenDynamicScreen(dyn) },
+                        icon = { Icon(dibIconFor(dyn.icon), null) },
+                        label = { Text(dyn.name.take(10), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+                if (bottomDynamicScreens.isEmpty() && liveConfig.navShowContacts && liveConfig.featureContacts) {
                     NavigationBarItem(
                         selected = false,
                         onClick = onOpenContacts,
                         icon = { Icon(Icons.Filled.Contacts, null) },
-                        label = { Text("Contacts") }
+                        label = { Text("Contacts", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
-                if (liveConfig.navShowAlerts) {
+                if (bottomDynamicScreens.size < 2 && liveConfig.navShowAlerts) {
                     NavigationBarItem(
                         selected = false,
                         onClick = onOpenNotifications,
@@ -126,7 +148,7 @@ fun MainDashboardScreen(
                                 Icon(Icons.Filled.Notifications, null)
                             }
                         },
-                        label = { Text("Alerts") }
+                        label = { Text("Alerts", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
                 if (liveConfig.navShowSettings) {
@@ -134,7 +156,7 @@ fun MainDashboardScreen(
                         selected = false,
                         onClick = onOpenSettings,
                         icon = { Icon(Icons.Filled.Settings, null) },
-                        label = { Text("Settings") }
+                        label = { Text("Settings", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
             }
@@ -183,6 +205,25 @@ fun MainDashboardScreen(
                         }
                         IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
                             Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color.White)
+                        }
+                        if (menuDynamicScreens.isNotEmpty()) {
+                            Box {
+                                IconButton(onClick = { moreMenuOpen = true }) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "More screens", tint = Color.White)
+                                }
+                                DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                                    menuDynamicScreens.forEach { dyn ->
+                                        DropdownMenuItem(
+                                            text = { Text(dyn.name) },
+                                            leadingIcon = { Icon(dibIconFor(dyn.icon), null) },
+                                            onClick = {
+                                                moreMenuOpen = false
+                                                onOpenDynamicScreen(dyn)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -233,6 +274,31 @@ fun MainDashboardScreen(
                             }
                             TextButton(onClick = onRefresh) {
                                 Text("Refresh", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    if (!isOnline) {
+                        Surface(
+                            color = CodeBihinColors.WarningSoft,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Filled.WifiOff, null, tint = CodeBihinColors.WarningAmber, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "Offline — reconnecting automatically…",
+                                    color = CodeBihinColors.WarningAmber,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                    Text("Retry", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
