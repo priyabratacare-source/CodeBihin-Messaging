@@ -340,6 +340,18 @@ class GroupRepository(
         logAudit(groupId, "GROUP_REPORTED", groupId, reason.ifBlank { "Reported by member" }.take(300))
     }
 
+    suspend fun transferOwnership(groupId: String, newOwnerUid: String) {
+        val uid = myUid
+        if (uid.isBlank() || uid == newOwnerUid) return
+        val gRef = db.collection("groups").document(groupId)
+        val batch = db.batch()
+        batch.update(gRef, mapOf("ownerId" to newOwnerUid, "updatedAt" to FieldValue.serverTimestamp()))
+        batch.update(gRef.collection("members").document(newOwnerUid), mapOf("role" to GroupRole.OWNER.raw, "restricted" to false))
+        batch.update(gRef.collection("members").document(uid), mapOf("role" to GroupRole.ADMIN.raw))
+        batch.commit().await()
+        logAudit(groupId, "OWNERSHIP_TRANSFERRED", newOwnerUid, "Transferred group ownership")
+    }
+
     suspend fun deleteGroup(groupId: String) {
         db.collection("groups").document(groupId).delete().await()
     }

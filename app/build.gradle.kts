@@ -13,8 +13,8 @@ android {
         applicationId = "in.codebihin.messaging"
         minSdk = 23
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.3.1"
+        versionCode = 7
+        versionName = "2.4.0"
 
         // Real-device ABI support only: 32-bit armeabi-v7a (Infinix Smart 6 HD / Android Go)
         // + 64-bit arm64-v8a (modern phones). Drops x86/x86_64 emulator libs to cut APK size sharply.
@@ -93,6 +93,9 @@ dependencies {
 
     // Google Identity AuthorizationClient (narrow drive.file scope for user's own Drive)
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+
+    // WebRTC for real-time audio & video calling
+    implementation("io.github.webrtc-sdk:android:125.6422.06")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

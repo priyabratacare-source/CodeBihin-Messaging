@@ -1,6 +1,10 @@
 package `in`.codebihin.messaging.ui.screens
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,17 +21,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.google.firebase.firestore.FirebaseFirestore
 import `in`.codebihin.messaging.data.CodeBihinRepository
+import `in`.codebihin.messaging.data.WebRtcCallManager
 import `in`.codebihin.messaging.ui.components.SimpleBackTopBar
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.webrtc.SurfaceViewRenderer
 
 /**
- * 1-to-1 Voice & Video Call UI backed by live Firestore WebRTC signaling (`calls/{callId}`).
- * Note: Full peer-to-peer media streaming uses STUN/TURN WebRTC signaling; free Spark mode
- * handles signaling state cleanly without paid TURN servers.
+ * 1-to-1 & Group Voice/Video Call UI backed by real WebRTC (`WebRtcCallManager`) + Firestore signaling.
  */
 @Composable
 fun ActiveCallScreen(
@@ -48,14 +54,56 @@ fun ActiveCallScreen(
     var cameraOff by remember { mutableStateOf(!isVideo) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var callError by remember { mutableStateOf("") }
+    var mediaStateText by remember { mutableStateOf("") }
+    var remoteVideoActive by remember { mutableStateOf(false) }
     var listenerKey by remember { mutableIntStateOf(0) }
+    var accepted by remember { mutableStateOf(!isIncoming) }
 
-    // Resilient isolated signaling listener — auto-retries on reconnect without crashing
-    DisposableEffect(callId, listenerKey) {
+    val requiredPerms = remember(isVideo) {
+        if (isVideo) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        else arrayOf(Manifest.permission.RECORD_AUDIO)
+    }
+    var permsGranted by remember {
+        mutableStateOf(
+            requiredPerms.all {
+                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+            }
+        )
+    }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { res ->
+        permsGranted = requiredPerms.all { res[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+        if (!permsGranted) callError = "Microphone/Camera permission required for call audio & video."
+    }
+
+    LaunchedEffect(Unit) {
+        if (!permsGranted) permLauncher.launch(requiredPerms)
+    }
+
+    val rtcManager = remember(callId, permsGranted, accepted) {
+        if (!permsGranted || !accepted) null
+        else WebRtcCallManager(
+            context = context,
+            callId = callId,
+            isVideo = isVideo,
+            isCaller = !isIncoming,
+            onStateText = { mediaStateText = it },
+            onRemoteVideoReady = { remoteVideoActive = true }
+        )
+    }
+
+    DisposableEffect(rtcManager) {
+        rtcManager?.start(startMuted = muted, speakerOn = speakerOn)
+        onDispose { rtcManager?.release() }
+    }
+
+    // Resilient isolated signaling listener — exchanges SDP offer/answer & call status
+    DisposableEffect(callId, listenerKey, rtcManager) {
         val reg = FirebaseFirestore.getInstance().collection("calls").document(callId)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    callError = if (!isOnline) "Network lost — reconnecting…" else "Call sync interrupted. Tap Reconnect."
+                    callError = if (!isOnline) "Network lost — reconnecting…" else "Call sync interrupted. Tap Retry."
                     return@addSnapshotListener
                 }
                 callError = ""
@@ -63,6 +111,24 @@ fun ActiveCallScreen(
                 status = remoteStatus
                 if (remoteStatus == "ENDED" || remoteStatus == "REJECTED") {
                     onEndCall()
+                    return@addSnapshotListener
+                }
+                if (rtcManager != null) {
+                    if (isIncoming) {
+                        val offer = snap.get("offer") as? Map<*, *>
+                        val oType = offer?.get("type") as? String
+                        val oSdp = offer?.get("sdp") as? String
+                        if (!oType.isNullOrBlank() && !oSdp.isNullOrBlank()) {
+                            rtcManager.onRemoteOfferReceived(oType, oSdp)
+                        }
+                    } else {
+                        val ans = snap.get("answer") as? Map<*, *>
+                        val aType = ans?.get("type") as? String
+                        val aSdp = ans?.get("sdp") as? String
+                        if (!aType.isNullOrBlank() && !aSdp.isNullOrBlank()) {
+                            rtcManager.onRemoteAnswerReceived(aType, aSdp)
+                        }
+                    }
                 }
             }
         onDispose { runCatching { reg.remove() } }
@@ -96,21 +162,50 @@ fun ActiveCallScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        // Full-screen remote WebRTC video when active
+        if (isVideo && rtcManager != null) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceViewRenderer(ctx).also { remoteView ->
+                        rtcManager.attachRenderers(null, remoteView)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Corner PiP local camera preview
+        if (isVideo && rtcManager != null && !cameraOff) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceViewRenderer(ctx).also { localView ->
+                        localView.setZOrderMediaOverlay(true)
+                        rtcManager.attachRenderers(localView, null)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 72.dp, end = 16.dp)
+                    .size(width = 104.dp, height = 148.dp)
+                    .clip(RoundedCornerShape(16.dp))
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(28.dp),
+                .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(32.dp))
+                Spacer(Modifier.height(14.dp))
                 Surface(
-                    color = Color.White.copy(alpha = 0.14f),
+                    color = Color.Black.copy(alpha = 0.35f),
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        if (isVideo) "VIDEO CALL • Separate Signaling Engine" else "VOICE CALL • Separate Signaling Engine",
+                        if (isVideo) "VIDEO CALL • WebRTC" else "VOICE CALL • WebRTC",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF99F6E4),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -118,7 +213,7 @@ fun ActiveCallScreen(
                 }
                 if (!isOnline || callError.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
-                    Surface(color = Color(0xFF7F1D1D).copy(alpha = 0.7f), shape = RoundedCornerShape(12.dp)) {
+                    Surface(color = Color(0xFF7F1D1D).copy(alpha = 0.85f), shape = RoundedCornerShape(12.dp)) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -130,7 +225,10 @@ fun ActiveCallScreen(
                                 color = Color.White
                             )
                             TextButton(
-                                onClick = { callError = ""; listenerKey++ },
+                                onClick = {
+                                    callError = ""
+                                    if (!permsGranted) permLauncher.launch(requiredPerms) else listenerKey++
+                                },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                             ) {
                                 Text("Retry", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.labelSmall)
@@ -138,52 +236,51 @@ fun ActiveCallScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(30.dp))
-                Box(
-                    modifier = Modifier
-                        .size(116.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF19B5AF).copy(alpha = 0.25f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        peerName.take(1).uppercase().ifBlank { "U" },
-                        style = MaterialTheme.typography.displayMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
+
+                if (!remoteVideoActive) {
+                    Spacer(Modifier.height(34.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(112.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF19B5AF).copy(alpha = 0.25f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            peerName.take(1).uppercase().ifBlank { "U" },
+                            style = MaterialTheme.typography.displayMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(12.dp))
                 }
-                Spacer(Modifier.height(20.dp))
+
+                Spacer(Modifier.height(16.dp))
                 Text(
                     peerName,
                     style = MaterialTheme.typography.headlineMedium,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     when {
                         !isOnline -> "Reconnecting…"
+                        mediaStateText.isNotBlank() && status == "CONNECTED" -> "$mediaStateText • $timerText"
                         status == "CONNECTED" -> "Connected • $timerText"
                         status == "RINGING" -> if (isIncoming) "Incoming call…" else "Ringing…"
-                        status == "CALLING" -> "Calling via Firestore WebRTC signaling…"
+                        status == "CALLING" -> "Calling…"
                         else -> status
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.8f)
+                    color = Color.White.copy(alpha = 0.85f)
                 )
-                if (prefs.getBoolean("low_data", true)) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Low-Data Mode ON (optimized for Android Go)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF5EEAD4)
-                    )
-                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (isIncoming && status == "RINGING") {
+                if (isIncoming && status == "RINGING" && !accepted) {
                     Row(horizontalArrangement = Arrangement.spacedBy(42.dp)) {
                         FloatingActionButton(
                             onClick = {
@@ -199,6 +296,7 @@ fun ActiveCallScreen(
                         ) { Icon(Icons.Filled.CallEnd, "Decline") }
                         FloatingActionButton(
                             onClick = {
+                                accepted = true
                                 scope.launch {
                                     runCatching { CodeBihinRepository.updateCallStatus(callId, "CONNECTED") }
                                         .onFailure { callError = "Offline — reconnect to accept call." }
@@ -211,53 +309,77 @@ fun ActiveCallScreen(
                         ) { Icon(Icons.Filled.Call, "Accept") }
                     }
                 } else {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(22.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(999.dp)
                     ) {
-                        IconButton(
-                            onClick = { muted = !muted },
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(if (muted) Color.White else Color.White.copy(alpha = 0.16f))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                                contentDescription = "Mute",
-                                tint = if (muted) Color(0xFF0B4447) else Color.White
-                            )
-                        }
-                        if (isVideo) {
                             IconButton(
-                                onClick = { cameraOff = !cameraOff },
+                                onClick = {
+                                    muted = !muted
+                                    rtcManager?.setMuted(muted)
+                                },
                                 modifier = Modifier
-                                    .size(54.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (cameraOff) Color.White else Color.White.copy(alpha = 0.16f))
+                                    .background(if (muted) Color.White else Color.White.copy(alpha = 0.16f))
                             ) {
                                 Icon(
-                                    if (cameraOff) Icons.Filled.VideocamOff else Icons.Filled.Videocam,
-                                    contentDescription = "Camera",
-                                    tint = if (cameraOff) Color(0xFF0B4447) else Color.White
+                                    if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                    contentDescription = "Mute",
+                                    tint = if (muted) Color(0xFF0B4447) else Color.White
+                                )
+                            }
+                            if (isVideo) {
+                                IconButton(
+                                    onClick = {
+                                        cameraOff = !cameraOff
+                                        rtcManager?.setCameraOff(cameraOff)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(if (cameraOff) Color.White else Color.White.copy(alpha = 0.16f))
+                                ) {
+                                    Icon(
+                                        if (cameraOff) Icons.Filled.VideocamOff else Icons.Filled.Videocam,
+                                        contentDescription = "Camera",
+                                        tint = if (cameraOff) Color(0xFF0B4447) else Color.White
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { rtcManager?.switchCamera() },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.16f))
+                                ) {
+                                    Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    speakerOn = !speakerOn
+                                    rtcManager?.setSpeaker(speakerOn)
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(if (speakerOn) Color.White else Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    if (speakerOn) Icons.Filled.VolumeUp else Icons.Filled.VolumeDown,
+                                    contentDescription = "Speaker",
+                                    tint = if (speakerOn) Color(0xFF0B4447) else Color.White
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = { speakerOn = !speakerOn },
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(if (speakerOn) Color.White else Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(
-                                if (speakerOn) Icons.Filled.VolumeUp else Icons.Filled.VolumeDown,
-                                contentDescription = "Speaker",
-                                tint = if (speakerOn) Color(0xFF0B4447) else Color.White
-                            )
-                        }
                     }
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(20.dp))
                     FloatingActionButton(
                         onClick = {
                             scope.launch {
@@ -271,7 +393,7 @@ fun ActiveCallScreen(
                         modifier = Modifier.size(66.dp)
                     ) { Icon(Icons.Filled.CallEnd, contentDescription = "End Call") }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -305,7 +427,7 @@ fun CallSettingsScreen(onBack: () -> Unit) {
             CallSwitch("Vibrate on incoming calls", vibrateIncoming) { vibrateIncoming = it }
             Surface(color = CodeBihinColors.PrimaryBlueLight, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    "Call signaling uses your free Firestore database (`calls/`). Relay TURN servers for restrictive networks require an optional TURN provider.",
+                    "Calls use real-time WebRTC audio & video with Firestore signaling (`calls/`).",
                     style = MaterialTheme.typography.bodySmall,
                     color = CodeBihinColors.PrimaryBlueDark,
                     modifier = Modifier.padding(14.dp)

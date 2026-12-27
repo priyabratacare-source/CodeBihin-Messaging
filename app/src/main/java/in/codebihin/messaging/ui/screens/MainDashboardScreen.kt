@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.GroupAdd
@@ -57,6 +58,7 @@ fun MainDashboardScreen(
     onCreateGroup: () -> Unit = {},
     onOpenContacts: () -> Unit,
     onOpenNotifications: () -> Unit = {},
+    onOpenStatus: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenDynamicScreen: (DibScreen) -> Unit = {}
 ) {
@@ -132,9 +134,9 @@ fun MainDashboardScreen(
                 if (bottomDynamicScreens.isEmpty() && liveConfig.navShowContacts && liveConfig.featureContacts) {
                     NavigationBarItem(
                         selected = false,
-                        onClick = onOpenContacts,
-                        icon = { Icon(Icons.Filled.Contacts, null) },
-                        label = { Text("Contacts", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        onClick = onOpenStatus,
+                        icon = { Icon(Icons.Filled.AutoAwesome, null) },
+                        label = { Text("Status", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
                 if (bottomDynamicScreens.size < 2 && liveConfig.navShowAlerts) {
@@ -418,7 +420,7 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit) {
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AvatarCircle(name = item.peerName, size = 50.dp, online = item.peerOnline && !item.restricted)
+        AvatarCircle(name = item.peerName, size = 50.dp, online = item.peerOnline && !item.restricted, photoUrl = item.peerPhotoUrl)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

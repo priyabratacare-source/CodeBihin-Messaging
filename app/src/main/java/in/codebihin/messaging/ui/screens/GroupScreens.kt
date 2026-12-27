@@ -145,6 +145,7 @@ fun GroupChatScreen(
     isOnline: Boolean = true,
     groupRepository: GroupRepository = remember { GroupRepository() },
     onBack: () -> Unit,
+    onStartGroupCall: (callId: String, isVideo: Boolean) -> Unit = { _, _ -> },
     onOpenGroupInfo: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -180,6 +181,24 @@ fun GroupChatScreen(
                 subtitle = if (!isOnline) "Reconnecting…" else "Tap info for members, roles & settings",
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = {
+                        scope.launch {
+                            runCatching {
+                                CodeBihinRepository.startCall(groupId, groupName, myName, isVideo = false)
+                            }.onSuccess { cid -> onStartGroupCall(cid, false) }
+                        }
+                    }) {
+                        Icon(Icons.Filled.Call, contentDescription = "Group Voice Call")
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            runCatching {
+                                CodeBihinRepository.startCall(groupId, groupName, myName, isVideo = true)
+                            }.onSuccess { cid -> onStartGroupCall(cid, true) }
+                        }
+                    }) {
+                        Icon(Icons.Filled.Videocam, contentDescription = "Group Video Call")
+                    }
                     IconButton(onClick = onOpenGroupInfo) {
                         Icon(Icons.Filled.Info, contentDescription = "Group Info")
                     }
@@ -836,6 +855,25 @@ fun GroupInfoScreen(
                             }
                         }
                     )
+                    if (isGroupOwner) {
+                        SheetActionRow(
+                            icon = Icons.Filled.SwapHoriz,
+                            title = "Transfer group ownership",
+                            subtitle = "Make ${member.displayName.ifBlank { "member" }} the new Owner",
+                            tint = Color(0xFF0B4447),
+                            onClick = {
+                                scope.launch {
+                                    runCatching { groupRepository.transferOwnership(groupId, member.userId) }
+                                        .onSuccess {
+                                            Toast.makeText(context, "Ownership transferred!", Toast.LENGTH_SHORT).show()
+                                            reload()
+                                        }
+                                        .onFailure { errorMsg = it.localizedMessage ?: "Transfer failed" }
+                                    selectedMemberForSheet = null
+                                }
+                            }
+                        )
+                    }
                 }
 
                 SheetActionRow(

@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -637,20 +638,71 @@ private fun MessageBubble(msg: DecryptedMessage, isMine: Boolean) {
                     } else Modifier
                 )
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (msg.messageType != "TEXT") {
-                    Text(
-                        text = when (msg.messageType) {
-                            "IMAGE" -> "📷 Photo (tap to open)"
-                            "FILE" -> "📎 File: ${msg.mediaName.ifBlank { "Document" }} (tap to open)"
-                            "LOCATION" -> if (msg.isLiveLocation) "📍 Live Location (tap for Maps)" else "📍 Location (tap for Maps)"
-                            else -> msg.messageType
-                        },
-                        color = if (isMine) Color.White.copy(alpha = 0.9f) else CodeBihinColors.PrimaryBlueDark,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
-                    )
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (msg.messageType == "IMAGE" && msg.mediaUrl.startsWith("http")) {
+                    var imgBmp by remember(msg.mediaUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
+                    LaunchedEffect(msg.mediaUrl) {
+                        imgBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                val conn = (java.net.URL(msg.mediaUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                    connectTimeout = 6000; readTimeout = 8000; instanceFollowRedirects = true
+                                }
+                                conn.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                            }.getOrNull()
+                        }
+                    }
+                    if (imgBmp != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = imgBmp!!.asImageBitmap(),
+                            contentDescription = "Sent image",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 220.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    } else {
+                        Text(
+                            "📷 Loading photo… (tap to open)",
+                            color = if (isMine) Color.White.copy(alpha = 0.9f) else CodeBihinColors.PrimaryBlueDark,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                } else if (msg.messageType == "FILE") {
+                    Surface(
+                        color = if (isMine) Color.White.copy(alpha = 0.16f) else Color(0xFFF1F5F9),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "📎 ${msg.mediaName.ifBlank { "Document" }} • Tap to open",
+                            color = if (isMine) Color.White else CodeBihinColors.PrimaryBlueDark,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
+                } else if (msg.messageType == "LOCATION" && msg.latitude != null && msg.longitude != null) {
+                    val lat = msg.latitude
+                    val lon = msg.longitude
+                    val osmUrl = "https://www.openstreetmap.org/export/embed.html?bbox=${lon - 0.005},${lat - 0.005},${lon + 0.005},${lat + 0.005}&layer=mapnik&marker=$lat,$lon"
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx ->
+                            android.webkit.WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                loadUrl(osmUrl)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(145.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                    Spacer(Modifier.height(6.dp))
                 }
                 Text(
                     text = msg.text,

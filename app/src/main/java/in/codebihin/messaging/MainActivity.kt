@@ -502,6 +502,7 @@ private fun CodeBihinApp(
                 is AppDestination.GroupChat -> AppDestination.Chats
                 is AppDestination.GroupInfo -> AppDestination.Chats
                 is AppDestination.DynamicPage -> AppDestination.Chats
+                AppDestination.Status -> AppDestination.Chats
                 AppDestination.Chats -> AppDestination.Chats
             }
         }
@@ -534,6 +535,7 @@ private fun CodeBihinApp(
             onCreateGroup = { destination = AppDestination.CreateGroup },
             onOpenContacts = { destination = AppDestination.Contacts },
             onOpenNotifications = { destination = AppDestination.Notifications },
+            onOpenStatus = { destination = AppDestination.Status },
             onOpenSettings = { destination = AppDestination.Settings },
             onOpenDynamicScreen = { dyn -> destination = AppDestination.DynamicPage(dyn.screenId) }
         )
@@ -653,6 +655,9 @@ private fun CodeBihinApp(
                 refreshConversations()
                 destination = AppDestination.Chats
             },
+            onStartGroupCall = { callId, isVideo ->
+                destination = AppDestination.ActiveCall(callId, dest.groupId, dest.groupName, isVideo, isIncoming = false)
+            },
             onOpenGroupInfo = { destination = AppDestination.GroupInfo(dest.groupId) }
         )
         is AppDestination.GroupInfo -> GroupInfoScreen(
@@ -690,5 +695,10 @@ private fun CodeBihinApp(
                 )
             }
         }
+        AppDestination.Status -> StatusFeedScreen(
+            myUid = currentProfile.uid,
+            myName = currentProfile.displayName,
+            onBack = { destination = AppDestination.Chats }
+        )
     }
 }

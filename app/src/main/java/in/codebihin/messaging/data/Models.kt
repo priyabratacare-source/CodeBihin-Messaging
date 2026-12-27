@@ -193,6 +193,7 @@ sealed class AppDestination {
     data class GroupChat(val groupId: String, val groupName: String) : AppDestination()
     data class GroupInfo(val groupId: String) : AppDestination()
     data class DynamicPage(val screenId: String) : AppDestination()
+    data object Status : AppDestination()
 }
 
 // --- WhatsApp-Style Group Messaging Models ---

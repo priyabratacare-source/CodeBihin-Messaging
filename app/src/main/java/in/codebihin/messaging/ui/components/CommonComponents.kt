@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -47,10 +48,32 @@ fun AvatarCircle(
     name: String,
     size: Dp = 48.dp,
     online: Boolean = false,
+    photoUrl: String = "",
     backgroundColor: Color = CodeBihinColors.PrimaryBlueLight,
     contentColor: Color = CodeBihinColors.PrimaryBlueDark
 ) {
     val initial = name.trim().take(1).uppercase(Locale.getDefault()).ifEmpty { "C" }
+    var bmp by androidx.compose.runtime.remember(photoUrl) {
+        androidx.compose.runtime.mutableStateOf(avatarBitmapCache[photoUrl])
+    }
+    androidx.compose.runtime.LaunchedEffect(photoUrl) {
+        if (bmp == null && photoUrl.startsWith("http")) {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val conn = (java.net.URL(photoUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 7000
+                        instanceFollowRedirects = true
+                    }
+                    conn.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                avatarBitmapCache[photoUrl] = loaded
+                bmp = loaded
+            }
+        }
+    }
     Box(modifier = Modifier.size(size)) {
         Box(
             modifier = Modifier
@@ -59,12 +82,21 @@ fun AvatarCircle(
                 .background(backgroundColor),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = initial,
-                color = contentColor,
-                style = if (size >= 56.dp) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            if (bmp != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = bmp!!.asImageBitmap(),
+                    contentDescription = name,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                )
+            } else {
+                Text(
+                    text = initial,
+                    color = contentColor,
+                    style = if (size >= 56.dp) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
         if (online) {
             Box(
@@ -79,6 +111,10 @@ fun AvatarCircle(
             )
         }
     }
+}
+
+private val avatarBitmapCache = object : LinkedHashMap<String, android.graphics.Bitmap>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, android.graphics.Bitmap>?): Boolean = size > 40
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
