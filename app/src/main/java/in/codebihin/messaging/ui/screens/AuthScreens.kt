@@ -499,19 +499,13 @@ fun MobileVerificationScreen(
     onCompleted: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    val context = LocalContext.current
-    val activity = context as? Activity
     val scope = rememberCoroutineScope()
 
     var fullName by remember { mutableStateOf(initialName) }
     var countryCode by remember { mutableStateOf("+91") }
     var mobileRaw by remember { mutableStateOf("") }
-    var otpCode by remember { mutableStateOf("") }
-    var verificationId by remember { mutableStateOf<String?>(null) }
-    var phoneVerified by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
-    var infoMsg by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -538,7 +532,7 @@ fun MobileVerificationScreen(
         }
         Text("Complete Your Profile", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "A unique mobile number in international E.164 format is mandatory to protect CodeBihin against duplicate accounts.",
+            "Enter your full name and mobile number to save your profile. No OTP verification is required.",
             style = MaterialTheme.typography.bodyMedium,
             color = CodeBihinColors.TextSecondary
         )
@@ -555,7 +549,7 @@ fun MobileVerificationScreen(
             value = email,
             onValueChange = {},
             enabled = false,
-            label = { Text("Verified Email") },
+            label = { Text("Email Address") },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
@@ -586,145 +580,20 @@ fun MobileVerificationScreen(
         val normalizedPreview = PhoneUtils.normalizeToE164(mobileRaw, countryCode)
         if (normalizedPreview != null) {
             Text(
-                "E.164: $normalizedPreview • Packet ${PhoneUtils.computePrefixPacket(normalizedPreview)}",
+                "Number: $normalizedPreview • Packet ${PhoneUtils.computePrefixPacket(normalizedPreview)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = CodeBihinColors.PrimaryBlue
             )
         }
 
-        if (verificationId != null && !phoneVerified) {
-            OutlinedTextField(
-                value = otpCode,
-                onValueChange = { otpCode = it.filter { ch -> ch.isDigit() }.take(6) },
-                label = { Text("6-Digit OTP Code") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Button(
-                onClick = {
-                    val vId = verificationId ?: return@Button
-                    if (otpCode.length != 6) {
-                        errorMsg = "Enter the 6-digit OTP sent to your phone."
-                        return@Button
-                    }
-                    busy = true; errorMsg = ""
-                    scope.launch {
-                        runCatching {
-                            val cred = PhoneAuthProvider.getCredential(vId, otpCode)
-                            CodeBihinRepository.linkPhoneCredential(cred)
-                            phoneVerified = true
-                            infoMsg = "Mobile number verified successfully."
-                        }.onFailure {
-                            errorMsg = it.localizedMessage ?: "Invalid OTP code."
-                        }
-                        busy = false
-                    }
-                },
-                enabled = !busy,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) { Text("Verify OTP") }
-        }
-
-        if (phoneVerified) {
-            Surface(
-                color = CodeBihinColors.SuccessSoft,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Filled.VerifiedUser, null, tint = CodeBihinColors.SuccessGreen)
-                    Text(
-                        "Mobile OTP verified",
-                        color = CodeBihinColors.SuccessGreen,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-        }
-
         ErrorBanner(errorMsg)
-        InfoBanner(infoMsg)
-
-        if (!phoneVerified && verificationId == null) {
-            OutlinedButton(
-                onClick = {
-                    val e164 = PhoneUtils.normalizeToE164(mobileRaw, countryCode)
-                    if (e164 == null) {
-                        errorMsg = "Enter a valid mobile number with country code."
-                        return@OutlinedButton
-                    }
-                    if (activity == null) {
-                        errorMsg = "Unable to launch phone verification from this context."
-                        return@OutlinedButton
-                    }
-                    busy = true; errorMsg = ""; infoMsg = ""
-                    scope.launch {
-                        val available = runCatching {
-                            CodeBihinRepository.checkPhoneAvailability(e164)
-                        }.getOrElse {
-                            errorMsg = it.localizedMessage ?: "Could not check number uniqueness."
-                            busy = false
-                            return@launch
-                        }
-                        if (!available) {
-                            errorMsg = "This mobile number is already registered with another CodeBihin account."
-                            busy = false
-                            return@launch
-                        }
-                        CodeBihinRepository.startPhoneOtpVerification(
-                            activity = activity,
-                            e164Phone = e164,
-                            callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-                                override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                                    scope.launch {
-                                        runCatching { CodeBihinRepository.linkPhoneCredential(credential) }
-                                            .onSuccess {
-                                                phoneVerified = true
-                                                infoMsg = "Mobile number auto-verified."
-                                            }
-                                            .onFailure {
-                                                errorMsg = it.localizedMessage ?: "Verification link failed."
-                                            }
-                                        busy = false
-                                    }
-                                }
-
-                                override fun onVerificationFailed(e: FirebaseException) {
-                                    errorMsg = e.localizedMessage ?: "OTP verification failed."
-                                    busy = false
-                                }
-
-                                override fun onCodeSent(
-                                    id: String,
-                                    token: PhoneAuthProvider.ForceResendingToken
-                                ) {
-                                    verificationId = id
-                                    infoMsg = "OTP sent to $e164."
-                                    busy = false
-                                }
-                            }
-                        )
-                    }
-                },
-                enabled = !busy,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) { Text(if (busy) "Sending OTP…" else "Send Verification OTP") }
-        }
 
         Button(
             onClick = {
                 val e164 = PhoneUtils.normalizeToE164(mobileRaw, countryCode)
                 when {
                     fullName.trim().length < 2 -> errorMsg = "Please enter your full name."
-                    e164 == null -> errorMsg = "Enter a valid mobile number in E.164 format."
+                    e164 == null -> errorMsg = "Enter a valid mobile number with country code."
                     else -> {
                         busy = true; errorMsg = ""
                         scope.launch {
@@ -732,12 +601,12 @@ fun MobileVerificationScreen(
                                 CodeBihinRepository.submitRegistration(
                                     fullName = fullName,
                                     e164Phone = e164,
-                                    phoneVerified = phoneVerified
+                                    phoneVerified = false
                                 )
                             }.onSuccess {
                                 onCompleted()
                             }.onFailure {
-                                errorMsg = it.localizedMessage ?: "Registration submission failed."
+                                errorMsg = it.localizedMessage ?: "Could not save profile."
                             }
                             busy = false
                         }
@@ -751,7 +620,7 @@ fun MobileVerificationScreen(
             if (busy) {
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
             } else {
-                Text(if (phoneVerified) "Submit Registration" else "Submit (Pending OTP Verification)")
+                Text("Save & Continue")
             }
         }
 

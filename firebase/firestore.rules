@@ -18,44 +18,60 @@ service cloud.firestore {
     //       5. Active Firestore admin record (/admins/{uid}.active == true)
     //       6. Explicit owner role (/admins/{uid}.role == 'owner')
     //     Missing ANY one of these conditions denies owner access.
-    //   - Designed for 100% FREE Firebase Spark tier owner administration
-    //     (no paid Cloud Functions required for owner control panel actions).
-    //     Every writable path enforces strict Validator Function Pattern checks,
-    //     allowed-key allowlists, type checks, enum checks, string/map/list size
-    //     bounds, and immutable field protection.
-    //   - All non-owners remain strictly locked down; NO client message creation,
-    //     NO self role/status escalation, NO PII exposure, and immutable audit logs.
-    //   - All legacy /chats and /channels paths are strictly read-only.
+    //   - Designed for 100% FREE Firebase Spark tier operation for BOTH
+    //     the Owner Control Website and the Android messaging app
+    //     (in.codebihin.messaging) with ZERO Cloud Functions required.
+    //     Every writable path enforces the Validator Function Pattern,
+    //     allowed-key allowlists, strict CEL types, enums, state transitions,
+    //     string/list/map size bounds, block/restriction enforcement, and
+    //     immutable field protection.
+    //   - Zero self role/status escalation, zero PII exposure, immutable
+    //     append-only audit logs, and read-only legacy collections.
     //
     // --- Core CodeBihin Collections ---
     //
     // Collection: users/{uid}
     //   Fields (PII — private to self and owner ONLY):
-    //     - uid, email, emailVerified, phone, phoneE164Masked, phoneHash,
-    //       phonePacket, phoneVerified, phoneOtpRequested, drivePhotoFileId,
-    //       fcmTokens, bio, createdAt: immutable to clients
-    //     - displayName: string (trimmed >= 2, <= 80; owner-updatable)
-    //     - accountStatus: enum ['PENDING_APPROVAL','APPROVED','REJECTED','SUSPENDED','BLOCKED'] (owner-updatable)
+    //     - uid: string (immutable, == doc id / auth.uid)
+    //     - displayName: string (trimmed 2..80; self- or owner-updatable)
+    //     - email: string (3..254, matches auth.token.email lowercased on create)
+    //     - emailVerified: bool (optional; matches auth.token.email_verified on create)
+    //     - phoneE164Masked: string (optional, <= 32)
+    //     - phonePacket: string (optional, <= 16)
+    //     - phoneVerified: bool (optional; true only if token has phone_number)
+    //     - phone, phoneHash, phoneOtpRequested, bio: server/legacy (immutable to clients)
+    //     - drivePhotoFileId: string|null (optional, <= 200; self-updatable)
+    //     - fcmTokens: list<string> (optional, <= 10 items, 20..4096 chars each; self-updatable)
+    //     - online: bool (optional; self-updatable)
+    //     - lastSeenMs: int (optional, 0..now+60s; self-updatable)
+    //     - lastSeen: timestamp (optional, recent/server; self-updatable)
+    //     - notificationPreferences: map { messages?: bool, support?: bool, accountStatus?: bool }
+    //     - accountStatus: enum ['PENDING_APPROVAL','APPROVED','REJECTED','SUSPENDED','BLOCKED']
+    //         On self-create: MUST equal 'PENDING_APPROVAL' if systemSettings/global.requireApproval != false,
+    //         else 'APPROVED' (and requires registrationEnabled != false). Owner-updatable.
     //     - previousAccountStatus: enum|null (owner-updatable)
     //     - blockReason, suspendReason, rejectionReason: string|null <= 500 (owner-updatable)
-    //     - disabled, forceLogout, accountDeleted: bool (owner-updatable)
+    //     - disabled, accountDeleted: bool (owner-updatable)
+    //     - forceLogout: bool (owner-updatable; non-blocked/non-suspended self may ONLY clear true -> false)
     //     - tokensInvalidBeforeMs: int >= 0 (owner-updatable)
     //     - approvedByUid, rejectedByUid, blockedByUid, unblockedByUid, suspendedByUid: auth.uid (owner-updatable)
-    //     - blockedByEmail: string <= 254 matching owner email (owner-updatable)
-    //     - approvedAt, rejectedAt, blockedAt, unblockedAt, suspendedAt, forceLogoutAt, deletedAt: timestamp|null (owner-updatable)
-    //     - notificationPreferences: map { messages?: bool, support?: bool, accountStatus?: bool } (self-updatable)
-    //     - updatedAt: recent/server timestamp (self- or owner-updatable)
-    //   Access: read by self or owner; create denied;
-    //           update by owner (validated owner fields) or non-blocked self
-    //           (STRICTLY notificationPreferences and updatedAt only);
+    //     - blockedByEmail: string <= 254 matching owner token email (owner-updatable)
+    //     - approvedAt, rejectedAt, blockedAt, unblockedAt, suspendedAt, forceLogoutAt, deletedAt: timestamp|null
+    //     - createdAt: timestamp (immutable, recent/server on create)
+    //     - updatedAt: timestamp (recent/server timestamp)
+    //   Access: read by self or owner; create by self (strict schema + global settings);
+    //           update by owner (validated) or eligible self (strict allowlist; exception
+    //           allows clearing forceLogout true->false when not BLOCKED/SUSPENDED/disabled/deleted);
     //           delete by owner only.
     //
     // Collection: publicProfiles/{uid}
     //   Fields (NO PII — no email, no phone):
     //     - uid (immutable, == doc id), displayName? (1..80), drivePhotoFileId? (<= 200 | null),
-    //       accountStatus (enum), createdAt? (immutable timestamp), updatedAt? (recent/server timestamp)
+    //       accountStatus (enum; self MUST match users/{uid}.accountStatus),
+    //       createdAt? (immutable timestamp), updatedAt? (recent/server timestamp)
     //   Access: read by owner, self, or approved user (ONLY where accountStatus == 'APPROVED');
-    //           create/update/delete by owner only (validated).
+    //           create/update by owner or self (matching users/{uid}.accountStatus);
+    //           delete by owner only.
     //
     // Collection: phoneIndex/{phoneHash}
     //   Access: read/delete by owner only (cleanup on user deletion); create/update denied.
@@ -65,17 +81,43 @@ service cloud.firestore {
     //           all other nested subcollections denied.
     //
     // Collection: registrationRequests/{uid}
-    //   Access: read by self or owner; create denied;
+    //   Access: read by self or owner;
+    //           create by self ONLY when uid == auth.uid, registration enabled, and
+    //           status matches users/{uid}.accountStatus;
     //           update/delete by owner only (validated review fields).
     //
-    // Collection: conversations/{conversationId} & /messages/{messageId}
-    //   Access: read by owner or approved participant;
-    //           create denied (NO client message creation);
-    //           update/delete by owner only (validated moderation fields);
-    //           immutable conversation/message identifiers and encrypted payload fields.
+    // Collection: conversations/{conversationId} (doc ID: sorted uidA_uidB)
+    //   Fields: conversationId, participants (sorted list of 2 distinct UIDs),
+    //           participantInfo (map keyed by participants, bounded entries),
+    //           type ('direct'), hasMessages (bool), lastMessageText? (<= 4000 | null),
+    //           lastMessageCipher? (null only), lastSenderUid?, lastMessageAt?,
+    //           lastMessageAtMs?, status? (owner moderation), muted?, flagged?,
+    //           moderationNote?, createdAt, updatedAt
+    //   Access: list by owner or approved participant; get also allows non-existent
+    //           deterministic pair IDs belonging to caller;
+    //           create by approved participant (sorted ID, not blocked/restricted, peer approved);
+    //           update by owner (moderation & clearing stale previews) or approved participant
+    //           (strict preview/info fields; cannot change participants or overwrite peer info;
+    //           blocked/restricted cannot push message previews or increment peer unreadCount);
+    //           delete by owner only.
+    //
+    // Collection: conversations/{conversationId}/messages/{messageId}
+    //   Fields: messageId?, conversationId?, senderUid (== auth.uid), recipientUid (in parent),
+    //           text (trimmed 1..4000), status ('SENT'|'DELIVERED'|'READ'),
+    //           readBy (list; [senderUid] on create, recipient may only append self),
+    //           createdAt (recent/server timestamp), createdAtMs?, updatedAt?
+    //   Access: read by owner or approved conversation participant;
+    //           create by approved participant (NOT blocked by recipient, NO active
+    //           adminContactRestriction, parent unlocked, recipient approved);
+    //           update by owner (moderation) or approved recipient (ONLY marking READ +
+    //           appending auth.uid to readBy);
+    //           delete by owner only.
     //
     // Collection: userBlocks/{blockId} (doc ID: blockerUid_blockedUid)
-    //   Access: read by owner or blocker only (NEVER expose to blocked user); write denied.
+    //   Access: list by owner or blocker only; get also allows non-existent outgoing block
+    //           IDs prefixed with auth.uid + '_' (NEVER expose to blocked user);
+    //           create/update by approved blocker only (blockId == auth.uid + '_' + blockedUid);
+    //           delete denied.
     //
     // Collection: adminAccountBlocks/{uid} & /history/{entryId}
     //   Access: read/create/update by owner only (validated); delete denied.
@@ -89,29 +131,36 @@ service cloud.firestore {
     //
     // Collection: supportTickets/{ticketId} & /replies/{replyId}
     //   Access: read by owner or ticket owner (uid == auth.uid);
-    //           ticket create/delete denied; ticket update by owner only (status, updatedAt);
-    //           reply create by owner only (existing parent ticket, senderRole == 'OWNER',
-    //           senderUid == auth.uid, non-empty message <= 4000 chars);
+    //           ticket create by approved user (uid == auth.uid, status == 'OPEN', subject 3..140, message 5..4000);
+    //           ticket update by owner (status, updatedAt) or ticket owner (updatedAt only when not CLOSED);
+    //           ticket delete denied;
+    //           reply create by owner (senderRole == 'OWNER') or approved ticket owner on
+    //           non-CLOSED ticket (senderRole == 'USER', senderUid == auth.uid, message 1..4000);
     //           reply update/delete denied.
     //
     // Collection: systemSettings/{docId}
+    //   Fields (docId == 'global'): requireApproval (bool, required),
+    //           registrationEnabled (bool, required), messagingEnabled (bool, required),
+    //           maintenanceMode (bool, required), appNotice? (<= 500),
+    //           maintenanceMessage? (<= 500), updatedAt? (recent/server timestamp)
     //   Access: read by owner, or signed-in users for docId == 'global' only;
-    //           create/update by owner only for docId == 'global' (validated);
+    //           create/update by owner only for docId == 'global' (all 4 booleans required);
     //           delete denied.
     //
     // Collection: adminLogs/{logId}
-    //   Fields: actorUid (== auth.uid), actorEmail? (<= 254), action (1..100),
-    //           targetUid? (<= 128 | null), reason? (<= 500), ipAddress? (<= 64),
-    //           userAgent? (<= 300), metadata? (map <= 20 keys), createdAt (recent/server timestamp)
+    //   Fields: actorUid (== auth.uid), actorEmail? (<= 254, matches token email),
+    //           action (1..100), targetUid? (<= 128 | null), reason? (<= 500),
+    //           ipAddress? (<= 64), userAgent? (<= 300), metadata? (map <= 20 keys),
+    //           createdAt (== request.time)
     //   Access: IMMUTABLE append-only audit trail — read/create by owner only;
     //           update/delete strictly denied.
     //
     // Collection: notifications/{notificationId}
-    //   Fields: title (2..120), body (2..1000), targetType enum ['ALL','USER'],
+    //   Fields: title (trimmed 2..120), body (trimmed 2..1000), targetType enum ['ALL','USER'],
     //           targetUid? (non-empty <= 128 when USER; absent/null/empty when ALL),
     //           targetLabel? (<= 120 | null), mode enum ['INSTANT','SCHEDULED','AUTO'],
-    //           autoTrigger? (<= 80 | null), status enum ['SENT','SCHEDULED','ACTIVE','PAUSED','DRAFT'],
-    //           scheduledFor? (timestamp | null), sentAt? (timestamp | null),
+    //           autoTrigger? (non-empty <= 80 when AUTO), status enum ['SENT','SCHEDULED','ACTIVE','PAUSED','DRAFT'],
+    //           scheduledFor? (timestamp required when SCHEDULED), sentAt? (timestamp required when SENT),
     //           priority enum ['normal','high'], createdByUid (immutable, == auth.uid on create),
     //           createdAt (immutable recent/server timestamp on create), updatedAt? (recent/server timestamp)
     //   Access: read by owner, or approved user ONLY where status == 'SENT' AND
@@ -119,13 +168,19 @@ service cloud.firestore {
     //           create/update/delete by owner only (validated).
     //
     // Collection: deviceTokens/{uid}
-    //   Access: read by self or owner; create/update denied; delete by owner only.
+    //   Fields: uid (== doc id), platform? (<= 20), tokens (list <= 10 strings, 20..4096 chars), updatedAt
+    //   Access: read by self or owner; create/update by non-restricted self (validated); delete by owner only.
     //
     // Collection: driveConnections/{uid}
-    //   Access: read by self or owner; create/update denied; delete by owner only.
+    //   Fields: uid (== doc id), connected (bool), driveEmail? (<= 254), scope? (<= 120), updatedAt
+    //           (NO OAuth tokens allowed!)
+    //   Access: read by self or owner; create/update by non-restricted self (validated); delete by owner only.
     //
     // Collection: backupRecords/{recordId}
-    //   Access: read by owner or record owner (uid == auth.uid); write denied (no backup spoofing).
+    //   Fields: uid (== auth.uid), driveFileId (1..200 [a-zA-Z0-9_-]+), sizeBytes (int >= 0),
+    //           messageCount (int >= 0), sha256Checksum? (<= 128), encryptionMethod? (<= 40),
+    //           status enum ['PENDING','COMPLETED','FAILED'], createdAt (immutable timestamp)
+    //   Access: read by owner or record owner; create/update by approved record owner; delete by owner only.
     //
     // --- Legacy Collections ---
     //
@@ -140,7 +195,7 @@ service cloud.firestore {
     //   Access: read by owner or approved user (public channel or member); write denied.
     //
     // Collection: announcements/{id}
-    //   Fields: title (trimmed >= 1, <= 140), body (trimmed >= 1, <= 4000),
+    //   Fields: title (trimmed 1..140), body (trimmed 1..4000),
     //           createdBy (immutable, == auth.uid on create),
     //           createdAt (immutable, recent/server timestamp on create),
     //           updatedAt? (recent/server timestamp when set/updated)
@@ -163,6 +218,33 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == uid;
     }
 
+    function isValidUidString(u) {
+      return u is string && u.size() > 0 && u.size() <= 128;
+    }
+
+    function isValidPairIdString(id) {
+      return id is string && id.size() >= 3 && id.size() <= 257;
+    }
+
+    function sortedPairId(uidA, uidB) {
+      return uidA < uidB ? uidA + '_' + uidB : uidB + '_' + uidA;
+    }
+
+    // Safe bounds-checked prefix/suffix checks (Firestore Rules CEL has no startsWith/endsWith).
+    function hasNonEmptyPrefix(value, prefix) {
+      return value is string
+        && prefix is string
+        && value.size() > prefix.size()
+        && value[0:prefix.size()] == prefix;
+    }
+
+    function hasNonEmptySuffix(value, suffix) {
+      return value is string
+        && suffix is string
+        && value.size() > suffix.size()
+        && value[value.size() - suffix.size():value.size()] == suffix;
+    }
+
     // Strict owner authorization: requires verified email, exact owner email,
     // server-issued { owner: true } custom claim, AND active admins/{uid} doc with role == 'owner'.
     // Uses 1 exists() + 1 get() (cached per request by Firestore Rules).
@@ -177,6 +259,12 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'owner';
     }
 
+    function isUserRestrictedOrDeleted(data) {
+      return data.get('accountStatus', '') in ['BLOCKED', 'SUSPENDED', 'REJECTED']
+        || data.get('disabled', false) == true
+        || data.get('accountDeleted', false) == true;
+    }
+
     function isApprovedUserData(data) {
       return data.get('accountStatus', '') == 'APPROVED'
         && data.get('disabled', false) != true
@@ -189,10 +277,61 @@ service cloud.firestore {
         && isApprovedUserData(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
     }
 
+    function isApprovedUid(uid) {
+      return isValidUidString(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && isApprovedUserData(get(/databases/$(database)/documents/users/$(uid)).data);
+    }
+
+    function isRegistrationEnabled() {
+      return !exists(/databases/$(database)/documents/systemSettings/global)
+        || get(/databases/$(database)/documents/systemSettings/global).data.get('registrationEnabled', true) != false;
+    }
+
+    function expectedRegistrationStatus() {
+      return (!exists(/databases/$(database)/documents/systemSettings/global)
+        || get(/databases/$(database)/documents/systemSettings/global).data.get('requireApproval', true) != false)
+        ? 'PENDING_APPROVAL'
+        : 'APPROVED';
+    }
+
+    function isMessagingAllowedBySystem() {
+      return !exists(/databases/$(database)/documents/systemSettings/global)
+        || (
+          get(/databases/$(database)/documents/systemSettings/global).data.get('messagingEnabled', true) != false
+          && get(/databases/$(database)/documents/systemSettings/global).data.get('maintenanceMode', false) != true
+        );
+    }
+
+    function hasActiveContactRestriction(uidA, uidB) {
+      return isValidUidString(uidA)
+        && isValidUidString(uidB)
+        && uidA != uidB
+        && exists(/databases/$(database)/documents/adminContactRestrictions/$(sortedPairId(uidA, uidB)))
+        && get(/databases/$(database)/documents/adminContactRestrictions/$(sortedPairId(uidA, uidB))).data.get('active', false) == true;
+    }
+
+    function isBlockedByRecipient(senderUid, recipientUid) {
+      return isValidUidString(senderUid)
+        && isValidUidString(recipientUid)
+        && senderUid != recipientUid
+        && exists(/databases/$(database)/documents/userBlocks/$(recipientUid + '_' + senderUid))
+        && get(/databases/$(database)/documents/userBlocks/$(recipientUid + '_' + senderUid)).data.get('active', false) == true;
+    }
+
+    // Fail-closed check: true if invalid UIDs, self-pair, mutual admin restriction active,
+    // OR recipient (uidB) has actively blocked sender (uidA).
+    function isBlockedOrRestricted(uidA, uidB) {
+      return !isValidUidString(uidA)
+        || !isValidUidString(uidB)
+        || uidA == uidB
+        || hasActiveContactRestriction(uidA, uidB)
+        || isBlockedByRecipient(uidA, uidB);
+    }
+
     function isConversationParticipant(convId) {
       return isApprovedUser()
-        && convId is string
-        && convId.size() > 0
+        && isValidPairIdString(convId)
         && exists(/databases/$(database)/documents/conversations/$(convId))
         && get(/databases/$(database)/documents/conversations/$(convId)).data.get('participants', []) is list
         && request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.get('participants', []);
@@ -200,24 +339,21 @@ service cloud.firestore {
 
     function isTicketOwner(ticketId) {
       return signedIn()
-        && ticketId is string
-        && ticketId.size() > 0
+        && isValidUidString(ticketId)
         && exists(/databases/$(database)/documents/supportTickets/$(ticketId))
         && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.get('uid', '') == request.auth.uid;
     }
 
     function isLegacyChatMember(chatId) {
       return isApprovedUser()
-        && chatId is string
-        && chatId.size() > 0
+        && isValidUidString(chatId)
         && exists(/databases/$(database)/documents/chats/$(chatId))
         && get(/databases/$(database)/documents/chats/$(chatId)).data.get('members', []) is list
         && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.get('members', []);
     }
 
     function channelExists(channelId) {
-      return channelId is string
-        && channelId.size() > 0
+      return isValidUidString(channelId)
         && exists(/databases/$(database)/documents/channels/$(channelId));
     }
 
@@ -253,6 +389,15 @@ service cloud.firestore {
         && status in ['PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BLOCKED'];
     }
 
+    function matchesAuthTokenEmail(email) {
+      return request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').size() >= 3
+        && email is string
+        && email.size() >= 3
+        && email.size() <= 254
+        && email.lower() == request.auth.token.get('email', '').lower();
+    }
+
     function isValidOptionalString(data, field, maxLen) {
       return !(field in data)
         || (data[field] is string && data[field].size() <= maxLen);
@@ -278,17 +423,162 @@ service cloud.firestore {
         && (!('accountStatus' in prefs) || prefs.accountStatus is bool);
     }
 
+    function isValidFcmTokenItem(t) {
+      return t is string && t.size() >= 20 && t.size() <= 4096;
+    }
+
+    function isValidFcmTokens(tokens) {
+      return tokens is list
+        && tokens.size() <= 10
+        && (tokens.size() < 1 || isValidFcmTokenItem(tokens[0]))
+        && (tokens.size() < 2 || isValidFcmTokenItem(tokens[1]))
+        && (tokens.size() < 3 || isValidFcmTokenItem(tokens[2]))
+        && (tokens.size() < 4 || isValidFcmTokenItem(tokens[3]))
+        && (tokens.size() < 5 || isValidFcmTokenItem(tokens[4]))
+        && (tokens.size() < 6 || isValidFcmTokenItem(tokens[5]))
+        && (tokens.size() < 7 || isValidFcmTokenItem(tokens[6]))
+        && (tokens.size() < 8 || isValidFcmTokenItem(tokens[7]))
+        && (tokens.size() < 9 || isValidFcmTokenItem(tokens[8]))
+        && (tokens.size() < 10 || isValidFcmTokenItem(tokens[9]));
+    }
+
+    function isValidEpochMs(ms) {
+      return ms is int && ms >= 0 && ms <= request.time.toMillis() + 60000;
+    }
+
+    function isTokenPhoneVerified() {
+      return 'phone_number' in request.auth.token
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() > 0;
+    }
+
     // ===============================================================
     // Domain Validators (Used in BOTH create and update where writable)
     // ===============================================================
 
-    // /users/{uid}: non-owner self-update STRICTLY limited to notificationPreferences and updatedAt.
-    function isValidUserSelfUpdate(data, existing) {
+    // /users/{uid}: Spark-mode non-owner self-registration create.
+    // Strictly blocks self-approval when requireApproval != false, blocks
+    // registration when registrationEnabled == false, and forbids status/owner spoofing.
+    function isValidUserSelfCreate(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid',
+          'displayName',
+          'email',
+          'emailVerified',
+          'phoneE164Masked',
+          'phonePacket',
+          'phoneVerified',
+          'accountStatus',
+          'online',
+          'lastSeenMs',
+          'notificationPreferences',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields([
+          'uid',
+          'displayName',
+          'email',
+          'accountStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isRegistrationEnabled()
+        && data.uid is string
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.trim().size() >= 2
+        && data.displayName.size() <= 80
+        && matchesAuthTokenEmail(data.email)
+        && (!('emailVerified' in data) || (
+          data.emailVerified is bool
+          && data.emailVerified == (request.auth.token.get('email_verified', false) == true)
+        ))
+        && isValidOptionalString(data, 'phoneE164Masked', 32)
+        && isValidOptionalString(data, 'phonePacket', 16)
+        && (!('phoneVerified' in data) || (
+          data.phoneVerified is bool
+          && (data.phoneVerified == false || isTokenPhoneVerified())
+        ))
+        && isValidAccountStatus(data.accountStatus)
+        && data.accountStatus == expectedRegistrationStatus()
+        && (!('online' in data) || data.online is bool)
+        && (!('lastSeenMs' in data) || isValidEpochMs(data.lastSeenMs))
+        && (!('notificationPreferences' in data) || isValidNotificationPreferences(data.notificationPreferences))
+        && isValidRecentOrServerTimestamp(data.createdAt)
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
+    // /users/{uid}: exception allowing non-BLOCKED/non-SUSPENDED/non-disabled/non-deleted
+    // self to acknowledge and clear forceLogout (true -> false) only.
+    function isForceLogoutClearOnly(data, existing) {
       let affected = data.diff(existing).affectedKeys();
-      return affected.hasOnly(['notificationPreferences', 'updatedAt'])
+      return existing.get('accountStatus', '') != 'BLOCKED'
+        && existing.get('accountStatus', '') != 'SUSPENDED'
+        && existing.get('disabled', false) != true
+        && existing.get('accountDeleted', false) != true
+        && existing.get('forceLogout', false) == true
+        && affected.hasOnly(['forceLogout', 'updatedAt'])
+        && affected.hasAny(['forceLogout'])
+        && 'forceLogout' in data
+        && data.forceLogout == false
+        && (!affected.hasAny(['updatedAt']) || (
+          'updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)
+        ));
+    }
+
+    // /users/{uid}: non-owner self-update STRICTLY limited to safe profile/presence fields.
+    // NEVER allows accountStatus, disabled, owner, blockReason, suspendReason, or rejectionReason.
+    function isValidUserSelfUpdate(data, existing) {
+      let allowed = [
+        'displayName',
+        'phoneE164Masked',
+        'phonePacket',
+        'online',
+        'lastSeenMs',
+        'lastSeen',
+        'notificationPreferences',
+        'drivePhotoFileId',
+        'fcmTokens',
+        'forceLogout',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      return affected.hasOnly(allowed)
+        && (!affected.hasAny(['displayName']) || (
+          'displayName' in data
+          && data.displayName is string
+          && data.displayName.trim().size() >= 2
+          && data.displayName.size() <= 80
+        ))
+        && (!affected.hasAny(['phoneE164Masked']) || (
+          'phoneE164Masked' in data
+          && data.phoneE164Masked is string
+          && data.phoneE164Masked.size() <= 32
+        ))
+        && (!affected.hasAny(['phonePacket']) || (
+          'phonePacket' in data
+          && data.phonePacket is string
+          && data.phonePacket.size() <= 16
+        ))
+        && (!affected.hasAny(['online']) || ('online' in data && data.online is bool))
+        && (!affected.hasAny(['lastSeenMs']) || ('lastSeenMs' in data && isValidEpochMs(data.lastSeenMs)))
+        && (!affected.hasAny(['lastSeen']) || (
+          'lastSeen' in data && isValidRecentOrServerTimestamp(data.lastSeen)
+        ))
         && (!affected.hasAny(['notificationPreferences']) || (
           'notificationPreferences' in data
           && isValidNotificationPreferences(data.notificationPreferences)
+        ))
+        && (!affected.hasAny(['drivePhotoFileId']) || isValidOptionalNullableString(data, 'drivePhotoFileId', 200))
+        && (!affected.hasAny(['fcmTokens']) || (
+          'fcmTokens' in data && isValidFcmTokens(data.fcmTokens)
+        ))
+        && (!affected.hasAny(['forceLogout']) || (
+          'forceLogout' in data
+          && existing.get('forceLogout', false) == true
+          && data.forceLogout == false
         ))
         && (!affected.hasAny(['updatedAt']) || (
           'updatedAt' in data
@@ -306,6 +596,9 @@ service cloud.firestore {
         'suspendReason',
         'rejectionReason',
         'displayName',
+        'phone',
+        'phoneE164Masked',
+        'phonePacket',
         'disabled',
         'forceLogout',
         'accountDeleted',
@@ -347,10 +640,7 @@ service cloud.firestore {
         && (!affected.hasAny(['forceLogout']) || ('forceLogout' in data && data.forceLogout is bool))
         && (!affected.hasAny(['accountDeleted']) || ('accountDeleted' in data && data.accountDeleted is bool))
         && (!affected.hasAny(['tokensInvalidBeforeMs']) || (
-          'tokensInvalidBeforeMs' in data
-          && data.tokensInvalidBeforeMs is int
-          && data.tokensInvalidBeforeMs >= 0
-          && data.tokensInvalidBeforeMs <= request.time.toMillis() + 60000
+          'tokensInvalidBeforeMs' in data && isValidEpochMs(data.tokensInvalidBeforeMs)
         ))
         && (!affected.hasAny(['approvedByUid']) || ('approvedByUid' in data && data.approvedByUid == request.auth.uid))
         && (!affected.hasAny(['rejectedByUid']) || ('rejectedByUid' in data && data.rejectedByUid == request.auth.uid))
@@ -358,10 +648,7 @@ service cloud.firestore {
         && (!affected.hasAny(['unblockedByUid']) || ('unblockedByUid' in data && data.unblockedByUid == request.auth.uid))
         && (!affected.hasAny(['suspendedByUid']) || ('suspendedByUid' in data && data.suspendedByUid == request.auth.uid))
         && (!affected.hasAny(['blockedByEmail']) || (
-          'blockedByEmail' in data
-          && data.blockedByEmail is string
-          && data.blockedByEmail.size() <= 254
-          && data.blockedByEmail.lower() == request.auth.token.get('email', '').lower()
+          'blockedByEmail' in data && matchesAuthTokenEmail(data.blockedByEmail)
         ))
         && (!affected.hasAny(['approvedAt']) || isValidOptionalNullableRecentTimestamp(data, 'approvedAt'))
         && (!affected.hasAny(['rejectedAt']) || isValidOptionalNullableRecentTimestamp(data, 'rejectedAt'))
@@ -399,6 +686,57 @@ service cloud.firestore {
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
     }
 
+    function selfMatchesUserAccountStatus(uid, status) {
+      return existsAfter(/databases/$(database)/documents/users/$(uid))
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.get('accountStatus', 'PENDING_APPROVAL') == status;
+    }
+
+    // /registrationRequests/{uid}: self-create matching users/{uid}.accountStatus.
+    function isValidRegistrationRequestCreate(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid',
+          'fullName',
+          'email',
+          'phoneMasked',
+          'phonePacket',
+          'phoneVerified',
+          'emailVerified',
+          'status',
+          'submittedAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields([
+          'uid',
+          'fullName',
+          'email',
+          'status',
+          'submittedAt',
+          'updatedAt'
+        ])
+        && isRegistrationEnabled()
+        && data.uid is string
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.trim().size() >= 2
+        && data.fullName.size() <= 80
+        && matchesAuthTokenEmail(data.email)
+        && isValidOptionalString(data, 'phoneMasked', 32)
+        && isValidOptionalString(data, 'phonePacket', 16)
+        && (!('phoneVerified' in data) || (
+          data.phoneVerified is bool
+          && (data.phoneVerified == false || isTokenPhoneVerified())
+        ))
+        && (!('emailVerified' in data) || (
+          data.emailVerified is bool
+          && data.emailVerified == (request.auth.token.get('email_verified', false) == true)
+        ))
+        && isValidAccountStatus(data.status)
+        && selfMatchesUserAccountStatus(request.auth.uid, data.status)
+        && isValidRecentOrServerTimestamp(data.submittedAt)
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
     // /registrationRequests/{uid}: owner review fields only.
     function isValidRegistrationRequestUpdate(data, existing) {
       let allowed = [
@@ -415,10 +753,7 @@ service cloud.firestore {
         && (!affected.hasAny(['reason']) || isValidOptionalNullableString(data, 'reason', 500))
         && (!affected.hasAny(['reviewedByUid']) || ('reviewedByUid' in data && data.reviewedByUid == request.auth.uid))
         && (!affected.hasAny(['reviewedByEmail']) || (
-          'reviewedByEmail' in data
-          && data.reviewedByEmail is string
-          && data.reviewedByEmail.size() <= 254
-          && data.reviewedByEmail.lower() == request.auth.token.get('email', '').lower()
+          'reviewedByEmail' in data && matchesAuthTokenEmail(data.reviewedByEmail)
         ))
         && (!affected.hasAny(['reviewedAt']) || ('reviewedAt' in data && isValidRecentOrServerTimestamp(data.reviewedAt)))
         && (!affected.hasAny(['updatedAt']) || ('updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)));
@@ -452,14 +787,10 @@ service cloud.firestore {
         && isValidOptionalString(data, 'displayName', 80)
         && isValidOptionalNullableString(data, 'reason', 500)
         && isValidOptionalNullableString(data, 'unblockReason', 500)
-        && isValidOptionalNullableString(data, 'previousStatus', 40)
-        && isValidOptionalNullableString(data, 'restoredStatus', 40)
+        && (!('previousStatus' in data) || data.previousStatus == null || isValidAccountStatus(data.previousStatus))
+        && (!('restoredStatus' in data) || data.restoredStatus == null || isValidAccountStatus(data.restoredStatus))
         && (!('adminUid' in data) || data.adminUid == request.auth.uid)
-        && (!('adminEmail' in data) || (
-          data.adminEmail is string
-          && data.adminEmail.size() <= 254
-          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
-        ))
+        && (!('adminEmail' in data) || matchesAuthTokenEmail(data.adminEmail))
         && (!('blockedAt' in data) || data.blockedAt == null || data.blockedAt is timestamp)
         && (!('unblockedAt' in data) || data.unblockedAt == null || data.unblockedAt is timestamp)
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
@@ -480,14 +811,10 @@ service cloud.firestore {
         && data.action is string
         && data.action in ['BLOCK', 'UNBLOCK', 'SUSPEND', 'UNSUSPEND']
         && isValidOptionalNullableString(data, 'reason', 500)
-        && isValidOptionalNullableString(data, 'previousStatus', 40)
-        && isValidOptionalNullableString(data, 'restoredStatus', 40)
+        && (!('previousStatus' in data) || data.previousStatus == null || isValidAccountStatus(data.previousStatus))
+        && (!('restoredStatus' in data) || data.restoredStatus == null || isValidAccountStatus(data.restoredStatus))
         && data.adminUid == request.auth.uid
-        && (!('adminEmail' in data) || (
-          data.adminEmail is string
-          && data.adminEmail.size() <= 254
-          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
-        ))
+        && (!('adminEmail' in data) || matchesAuthTokenEmail(data.adminEmail))
         && isValidRecentOrServerTimestamp(data.createdAt);
     }
 
@@ -515,16 +842,15 @@ service cloud.firestore {
         && data.pairId == pairId
         && data.participants is list
         && data.participants.size() == 2
-        && data.participants[0] is string
-        && data.participants[0].size() > 0
-        && data.participants[0].size() <= 128
-        && data.participants[1] is string
-        && data.participants[1].size() > 0
-        && data.participants[1].size() <= 128
+        && isValidUidString(data.participants[0])
+        && isValidUidString(data.participants[1])
         && data.participants[0] != data.participants[1]
+        && data.participants[0] < data.participants[1]
+        && pairId == sortedPairId(data.participants[0], data.participants[1])
         && data.active is bool
-        && (!('userAUid' in data) || (data.userAUid is string && data.userAUid.size() > 0 && data.userAUid.size() <= 128))
-        && (!('userBUid' in data) || (data.userBUid is string && data.userBUid.size() > 0 && data.userBUid.size() <= 128))
+        && (!('userAUid' in data) || (data.userAUid is string && data.userAUid in data.participants))
+        && (!('userBUid' in data) || (data.userBUid is string && data.userBUid in data.participants))
+        && (!('userAUid' in data) || !('userBUid' in data) || data.userAUid != data.userBUid)
         && isValidOptionalString(data, 'userAName', 80)
         && isValidOptionalString(data, 'userBName', 80)
         && isValidOptionalNullableString(data, 'reason', 500)
@@ -532,11 +858,7 @@ service cloud.firestore {
         && (!('removedByUid' in data) || data.removedByUid == null || data.removedByUid == request.auth.uid)
         && isValidOptionalNullableRecentTimestamp(data, 'removedAt')
         && (!('adminUid' in data) || data.adminUid == request.auth.uid)
-        && (!('adminEmail' in data) || (
-          data.adminEmail is string
-          && data.adminEmail.size() <= 254
-          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
-        ))
+        && (!('adminEmail' in data) || matchesAuthTokenEmail(data.adminEmail))
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
     }
@@ -555,22 +877,174 @@ service cloud.firestore {
         && data.action in ['RESTRICT', 'REMOVE_RESTRICTION']
         && isValidOptionalNullableString(data, 'reason', 500)
         && data.adminUid == request.auth.uid
-        && (!('adminEmail' in data) || (
-          data.adminEmail is string
-          && data.adminEmail.size() <= 254
-          && (data.adminEmail == '' || data.adminEmail.lower() == request.auth.token.get('email', '').lower())
-        ))
+        && (!('adminEmail' in data) || matchesAuthTokenEmail(data.adminEmail))
         && isValidRecentOrServerTimestamp(data.createdAt);
     }
 
-    // /conversations/{conversationId}: owner moderation updates only.
+    function isValidParticipantInfoEntry(entry) {
+      return entry is map
+        && entry.keys().hasOnly(['displayName', 'unreadCount', 'clearedAtMs', 'deleted', 'photoDriveId'])
+        && (!('displayName' in entry) || (entry.displayName is string && entry.displayName.size() <= 80))
+        && (!('unreadCount' in entry) || (entry.unreadCount is int && entry.unreadCount >= 0 && entry.unreadCount <= 1000000))
+        && (!('clearedAtMs' in entry) || isValidEpochMs(entry.clearedAtMs))
+        && (!('deleted' in entry) || entry.deleted is bool)
+        && isValidOptionalNullableString(entry, 'photoDriveId', 200);
+    }
+
+    function isValidParticipantInfoMap(info, participants) {
+      return info is map
+        && info.size() <= 2
+        && info.keys().hasOnly(participants)
+        && (!(participants[0] in info) || isValidParticipantInfoEntry(info[participants[0]]))
+        && (!(participants[1] in info) || isValidParticipantInfoEntry(info[participants[1]]));
+    }
+
+    // /conversations/{conversationId}: Spark-free 1:1 conversation creation.
+    function isValidConversationCreate(data, conversationId) {
+      return hasOnlyAllowedFields([
+          'conversationId',
+          'participants',
+          'participantInfo',
+          'type',
+          'hasMessages',
+          'lastMessageText',
+          'lastMessageCipher',
+          'lastSenderUid',
+          'lastMessageAt',
+          'lastMessageAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields([
+          'conversationId',
+          'participants',
+          'type',
+          'hasMessages',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.conversationId is string
+        && data.conversationId == conversationId
+        && data.participants is list
+        && data.participants.size() == 2
+        && isValidUidString(data.participants[0])
+        && isValidUidString(data.participants[1])
+        && data.participants[0] != data.participants[1]
+        && data.participants[0] < data.participants[1]
+        && request.auth.uid in data.participants
+        && conversationId == sortedPairId(data.participants[0], data.participants[1])
+        && data.type == 'direct'
+        && data.hasMessages == false
+        && (!('participantInfo' in data) || isValidParticipantInfoMap(data.participantInfo, data.participants))
+        && isValidOptionalNullableString(data, 'lastMessageText', 4000)
+        && (!('lastMessageCipher' in data) || data.lastMessageCipher == null)
+        && (!('lastSenderUid' in data) || data.lastSenderUid == '' || data.lastSenderUid == request.auth.uid)
+        && isValidOptionalNullableRecentTimestamp(data, 'lastMessageAt')
+        && (!('lastMessageAtMs' in data) || isValidEpochMs(data.lastMessageAtMs))
+        && isValidRecentOrServerTimestamp(data.createdAt)
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
+    // Prevents Participant A from overwriting Participant B's participantInfo entry
+    // (clearedAtMs, displayName, photoDriveId, deleted: true, or spoofed unreadCount).
+    function isValidPeerParticipantInfoUpdate(prevInfo, nextInfo, peerUid, actorUid) {
+      let hadPeer = prevInfo is map && peerUid in prevInfo;
+      let hasPeer = nextInfo is map && peerUid in nextInfo;
+      let prevPeer = (hadPeer && prevInfo[peerUid] is map) ? prevInfo[peerUid] : {};
+      let nextPeer = (hasPeer && nextInfo[peerUid] is map) ? nextInfo[peerUid] : {};
+      let prevUnread = prevPeer.get('unreadCount', 0);
+      let nextUnread = nextPeer.get('unreadCount', 0);
+      return (hadPeer == hasPeer && (!hadPeer || prevPeer == nextPeer))
+        || (
+          !(hadPeer && !hasPeer)
+          && ('clearedAtMs' in nextPeer) == ('clearedAtMs' in prevPeer)
+          && nextPeer.get('clearedAtMs', null) == prevPeer.get('clearedAtMs', null)
+          && ('displayName' in nextPeer) == ('displayName' in prevPeer)
+          && nextPeer.get('displayName', null) == prevPeer.get('displayName', null)
+          && ('photoDriveId' in nextPeer) == ('photoDriveId' in prevPeer)
+          && nextPeer.get('photoDriveId', null) == prevPeer.get('photoDriveId', null)
+          && (nextPeer.get('deleted', false) == false || nextPeer.get('deleted', false) == prevPeer.get('deleted', false))
+          && (
+            nextUnread == prevUnread
+            || (
+              prevUnread is int
+              && nextUnread is int
+              && nextUnread == prevUnread + 1
+              && !isBlockedOrRestricted(actorUid, peerUid)
+              && isApprovedUid(peerUid)
+            )
+          )
+        );
+    }
+
+    // /conversations/{conversationId}: approved participant metadata/preview updates only.
+    // Cannot modify participants, status, moderation fields, or immutable timestamps.
+    function isValidConversationParticipantUpdate(data, existing) {
+      let allowed = [
+        'participantInfo',
+        'hasMessages',
+        'lastMessageText',
+        'lastSenderUid',
+        'lastMessageAt',
+        'lastMessageAtMs',
+        'updatedAt'
+      ];
+      let affected = data.diff(existing).affectedKeys();
+      let participants = existing.get('participants', []);
+      let peerUid = (participants is list && participants.size() == 2)
+        ? (participants[0] == request.auth.uid ? participants[1] : participants[0])
+        : '';
+      let touchesPreview = affected.hasAny([
+        'hasMessages',
+        'lastMessageText',
+        'lastSenderUid',
+        'lastMessageAt',
+        'lastMessageAtMs'
+      ]);
+      return participants is list
+        && participants.size() == 2
+        && request.auth.uid in participants
+        && existing.get('status', 'ACTIVE') != 'LOCKED'
+        && affected.hasOnly(allowed)
+        && (!touchesPreview || !isBlockedOrRestricted(request.auth.uid, peerUid))
+        && (!affected.hasAny(['participantInfo']) || (
+          'participantInfo' in data
+          && isValidParticipantInfoMap(data.participantInfo, participants)
+          && isValidPeerParticipantInfoUpdate(
+            existing.get('participantInfo', {}),
+            data.participantInfo,
+            peerUid,
+            request.auth.uid
+          )
+        ))
+        && (!affected.hasAny(['hasMessages']) || ('hasMessages' in data && data.hasMessages is bool))
+        && (!affected.hasAny(['lastMessageText']) || isValidOptionalNullableString(data, 'lastMessageText', 4000))
+        && (!affected.hasAny(['lastSenderUid']) || (
+          'lastSenderUid' in data
+          && data.lastSenderUid is string
+          && (data.lastSenderUid == '' || data.lastSenderUid == request.auth.uid)
+        ))
+        && (!affected.hasAny(['lastMessageAt']) || isValidOptionalNullableRecentTimestamp(data, 'lastMessageAt'))
+        && (!affected.hasAny(['lastMessageAtMs']) || (
+          'lastMessageAtMs' in data && isValidEpochMs(data.lastMessageAtMs)
+        ))
+        && (!affected.hasAny(['updatedAt']) || (
+          'updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)
+        ));
+    }
+
+    // /conversations/{conversationId}: owner moderation & preview-clear updates only.
     function isValidConversationOwnerUpdate(data, existing) {
       let allowed = [
         'status',
         'muted',
         'flagged',
         'hasMessages',
+        'lastMessageText',
         'lastMessageCipher',
+        'lastSenderUid',
+        'lastMessageAt',
+        'lastMessageAtMs',
         'moderationNote',
         'updatedAt'
       ];
@@ -584,9 +1058,85 @@ service cloud.firestore {
         && (!affected.hasAny(['muted']) || ('muted' in data && data.muted is bool))
         && (!affected.hasAny(['flagged']) || ('flagged' in data && data.flagged is bool))
         && (!affected.hasAny(['hasMessages']) || ('hasMessages' in data && data.hasMessages is bool))
+        && (!affected.hasAny(['lastMessageText']) || (
+          'lastMessageText' in data && (data.lastMessageText == '' || data.lastMessageText == null)
+        ))
         && (!affected.hasAny(['lastMessageCipher']) || ('lastMessageCipher' in data && data.lastMessageCipher == null))
+        && (!affected.hasAny(['lastSenderUid']) || (
+          'lastSenderUid' in data && (data.lastSenderUid == '' || data.lastSenderUid == null)
+        ))
+        && (!affected.hasAny(['lastMessageAt']) || ('lastMessageAt' in data && data.lastMessageAt == null))
+        && (!affected.hasAny(['lastMessageAtMs']) || (
+          'lastMessageAtMs' in data && data.lastMessageAtMs is int && data.lastMessageAtMs == 0
+        ))
         && (!affected.hasAny(['moderationNote']) || isValidOptionalNullableString(data, 'moderationNote', 500))
         && (!affected.hasAny(['updatedAt']) || ('updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)));
+    }
+
+    // /conversations/{conversationId}/messages/{messageId}: Spark-free message create.
+    function isValidMessageCreate(data, messageId, conversationId, participants) {
+      return hasOnlyAllowedFields([
+          'messageId',
+          'conversationId',
+          'senderUid',
+          'recipientUid',
+          'text',
+          'status',
+          'readBy',
+          'createdAt',
+          'createdAtMs'
+        ])
+        && hasRequiredFields([
+          'senderUid',
+          'recipientUid',
+          'text',
+          'status',
+          'readBy',
+          'createdAt'
+        ])
+        && (!('messageId' in data) || (data.messageId is string && data.messageId == messageId))
+        && (!('conversationId' in data) || (data.conversationId is string && data.conversationId == conversationId))
+        && participants is list
+        && participants.size() == 2
+        && request.auth.uid in participants
+        && data.senderUid is string
+        && data.senderUid == request.auth.uid
+        && data.recipientUid is string
+        && data.recipientUid in participants
+        && data.recipientUid != request.auth.uid
+        && data.text is string
+        && data.text.trim().size() >= 1
+        && data.text.size() <= 4000
+        && data.status is string
+        && data.status in ['SENT', 'DELIVERED']
+        && data.readBy is list
+        && data.readBy == [request.auth.uid]
+        && isValidRecentOrServerTimestamp(data.createdAt)
+        && (!('createdAtMs' in data) || isValidEpochMs(data.createdAtMs));
+    }
+
+    // /conversations/{conversationId}/messages/{messageId}: recipient READ receipt only.
+    function isValidMessageRecipientReadUpdate(data, existing) {
+      let affected = data.diff(existing).affectedKeys();
+      let prevReadBy = existing.get('readBy', []);
+      let nextReadBy = data.get('readBy', []);
+      return existing.get('recipientUid', '') == request.auth.uid
+        && existing.get('senderUid', '') != request.auth.uid
+        && existing.get('deleted', false) != true
+        && existing.get('status', '') in ['SENT', 'DELIVERED']
+        && affected.hasOnly(['status', 'readBy', 'updatedAt'])
+        && affected.hasAny(['readBy'])
+        && data.get('status', '') == 'READ'
+        && prevReadBy is list
+        && nextReadBy is list
+        && !prevReadBy.hasAny([request.auth.uid])
+        && nextReadBy.size() == prevReadBy.size() + 1
+        && nextReadBy.size() <= 2
+        && nextReadBy.hasAll(prevReadBy)
+        && nextReadBy.hasAny([request.auth.uid])
+        && (!affected.hasAny(['updatedAt']) || (
+          'updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)
+        ));
     }
 
     // /conversations/{conversationId}/messages/{messageId}: owner moderation updates only.
@@ -615,6 +1165,62 @@ service cloud.firestore {
         && (!affected.hasAny(['updatedAt']) || ('updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)));
     }
 
+    // /userBlocks/{blockId}: directional user block (doc ID: blockerUid_blockedUid).
+    function isValidUserBlock(data, blockId) {
+      return hasOnlyAllowedFields([
+          'blockerUid',
+          'blockedUid',
+          'blockedDisplayName',
+          'active',
+          'reason',
+          'createdAt',
+          'unblockedAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(['blockerUid', 'blockedUid', 'active', 'updatedAt'])
+        && data.blockerUid is string
+        && data.blockerUid == request.auth.uid
+        && isValidUidString(data.blockedUid)
+        && data.blockedUid != request.auth.uid
+        && blockId == request.auth.uid + '_' + data.blockedUid
+        && data.active is bool
+        && isValidOptionalString(data, 'blockedDisplayName', 80)
+        && isValidOptionalString(data, 'reason', 300)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && isValidOptionalNullableRecentTimestamp(data, 'unblockedAt')
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
+    // /supportTickets/{ticketId}: approved user ticket creation.
+    function isValidSupportTicketCreate(data, ticketId) {
+      return hasOnlyAllowedFields([
+          'ticketId',
+          'uid',
+          'userName',
+          'userEmail',
+          'subject',
+          'message',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(['uid', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+        && (!('ticketId' in data) || (data.ticketId is string && data.ticketId == ticketId))
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && isValidOptionalString(data, 'userName', 80)
+        && (!('userEmail' in data) || matchesAuthTokenEmail(data.userEmail))
+        && data.subject is string
+        && data.subject.trim().size() >= 3
+        && data.subject.size() <= 140
+        && data.message is string
+        && data.message.trim().size() >= 5
+        && data.message.size() <= 4000
+        && data.status == 'OPEN'
+        && isValidRecentOrServerTimestamp(data.createdAt)
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
     // /supportTickets/{ticketId}: owner status updates only.
     function isValidSupportTicketOwnerUpdate(data, existing) {
       let affected = data.diff(existing).affectedKeys();
@@ -629,8 +1235,8 @@ service cloud.firestore {
         ));
     }
 
-    // /supportTickets/{ticketId}/replies/{replyId}: owner replies only.
-    function isValidSupportReply(data, replyId) {
+    // /supportTickets/{ticketId}/replies/{replyId}: OWNER or USER reply validator.
+    function isValidSupportReply(data, replyId, expectedRole) {
       return hasOnlyAllowedFields([
           'replyId',
           'senderUid',
@@ -642,7 +1248,7 @@ service cloud.firestore {
         && hasRequiredFields(['senderUid', 'senderRole', 'message', 'createdAt'])
         && (!('replyId' in data) || (data.replyId is string && data.replyId == replyId))
         && data.senderUid == request.auth.uid
-        && data.senderRole == 'OWNER'
+        && data.senderRole == expectedRole
         && (!('senderName' in data) || (
           data.senderName is string
           && data.senderName.trim().size() >= 1
@@ -654,7 +1260,8 @@ service cloud.firestore {
         && isValidRecentOrServerTimestamp(data.createdAt);
     }
 
-    // /systemSettings/global
+    // /systemSettings/global: all 4 core booleans required on BOTH create and update.
+    // NO updatedByUid or owner PII permitted.
     function isValidSystemSettings(data) {
       return hasOnlyAllowedFields([
           'requireApproval',
@@ -665,10 +1272,16 @@ service cloud.firestore {
           'appNotice',
           'maintenanceMessage'
         ])
-        && (!('requireApproval' in data) || data.requireApproval is bool)
-        && (!('registrationEnabled' in data) || data.registrationEnabled is bool)
-        && (!('messagingEnabled' in data) || data.messagingEnabled is bool)
-        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && hasRequiredFields([
+          'requireApproval',
+          'registrationEnabled',
+          'messagingEnabled',
+          'maintenanceMode'
+        ])
+        && data.requireApproval is bool
+        && data.registrationEnabled is bool
+        && data.messagingEnabled is bool
+        && data.maintenanceMode is bool
         && isValidOptionalString(data, 'appNotice', 500)
         && isValidOptionalString(data, 'maintenanceMessage', 500)
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
@@ -689,11 +1302,7 @@ service cloud.firestore {
         ])
         && hasRequiredFields(['actorUid', 'action', 'createdAt'])
         && data.actorUid == request.auth.uid
-        && (!('actorEmail' in data) || (
-          data.actorEmail is string
-          && data.actorEmail.size() <= 254
-          && (data.actorEmail == '' || data.actorEmail.lower() == request.auth.token.get('email', '').lower())
-        ))
+        && (!('actorEmail' in data) || matchesAuthTokenEmail(data.actorEmail))
         && data.action is string
         && data.action.size() > 0
         && data.action.size() <= 100
@@ -743,7 +1352,7 @@ service cloud.firestore {
         && data.targetType in ['ALL', 'USER']
         && (
           (data.targetType == 'ALL' && (!('targetUid' in data) || data.targetUid == null || data.targetUid == ''))
-          || (data.targetType == 'USER' && 'targetUid' in data && data.targetUid is string && data.targetUid.size() > 0 && data.targetUid.size() <= 128)
+          || (data.targetType == 'USER' && 'targetUid' in data && isValidUidString(data.targetUid))
         )
         && isValidOptionalNullableString(data, 'targetLabel', 120)
         && data.mode is string
@@ -752,16 +1361,83 @@ service cloud.firestore {
         && data.status is string
         && data.status in ['SENT', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'DRAFT']
         && (data.mode != 'SCHEDULED' || ('scheduledFor' in data && data.scheduledFor is timestamp))
-        && (data.mode != 'AUTO' || data.status != 'SENT')
+        && (data.mode != 'AUTO' || (
+          data.status in ['ACTIVE', 'PAUSED', 'DRAFT']
+          && 'autoTrigger' in data
+          && data.autoTrigger is string
+          && data.autoTrigger.trim().size() > 0
+        ))
+        && (data.status != 'SENT' || ('sentAt' in data && data.sentAt is timestamp))
         && (!('scheduledFor' in data) || data.scheduledFor == null || data.scheduledFor is timestamp)
         && (!('sentAt' in data) || data.sentAt == null || data.sentAt is timestamp)
         && data.priority is string
         && data.priority in ['normal', 'high']
-        && data.createdByUid is string
-        && data.createdByUid.size() > 0
-        && data.createdByUid.size() <= 128
+        && isValidUidString(data.createdByUid)
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
+    }
+
+    // /deviceTokens/{uid}
+    function isValidDeviceToken(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'platform', 'tokens', 'updatedAt'])
+        && hasRequiredFields(['uid', 'tokens', 'updatedAt'])
+        && data.uid is string
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && isValidOptionalString(data, 'platform', 20)
+        && isValidFcmTokens(data.tokens)
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
+    // /driveConnections/{uid}: metadata ONLY — NO OAuth tokens allowed.
+    function isValidDriveConnection(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'connected', 'driveEmail', 'scope', 'updatedAt'])
+        && hasRequiredFields(['uid', 'connected', 'updatedAt'])
+        && data.uid is string
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && data.connected is bool
+        && isValidOptionalString(data, 'driveEmail', 254)
+        && isValidOptionalString(data, 'scope', 120)
+        && isValidRecentOrServerTimestamp(data.updatedAt);
+    }
+
+    // /backupRecords/{recordId}
+    function isValidBackupRecord(data) {
+      return hasOnlyAllowedFields([
+          'uid',
+          'driveFileId',
+          'sizeBytes',
+          'messageCount',
+          'sha256Checksum',
+          'encryptionMethod',
+          'status',
+          'createdAt'
+        ])
+        && hasRequiredFields([
+          'uid',
+          'driveFileId',
+          'sizeBytes',
+          'messageCount',
+          'status',
+          'createdAt'
+        ])
+        && isValidUidString(data.uid)
+        && data.driveFileId is string
+        && data.driveFileId.size() >= 1
+        && data.driveFileId.size() <= 200
+        && data.driveFileId.matches('^[a-zA-Z0-9_-]+$')
+        && data.sizeBytes is int
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 10737418240
+        && data.messageCount is int
+        && data.messageCount >= 0
+        && data.messageCount <= 10000000
+        && isValidOptionalString(data, 'sha256Checksum', 128)
+        && isValidOptionalString(data, 'encryptionMethod', 40)
+        && data.status is string
+        && data.status in ['PENDING', 'COMPLETED', 'FAILED']
+        && data.createdAt is timestamp;
     }
 
     // /announcements/{id}: owner-write only.
@@ -774,9 +1450,7 @@ service cloud.firestore {
         && data.body is string
         && data.body.trim().size() >= 1
         && data.body.size() <= 4000
-        && data.createdBy is string
-        && data.createdBy.size() > 0
-        && data.createdBy.size() <= 128
+        && isValidUidString(data.createdBy)
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -787,20 +1461,22 @@ service cloud.firestore {
 
     // User profile (contains PII: email, masked phone, phone hash/packet, FCM tokens).
     // Owner can read, update (validated), and delete.
-    // Non-owner self can read and update ONLY notificationPreferences & updatedAt (when not blocked/suspended/rejected).
+    // Non-owner self can read, create (respecting systemSettings/global), and update
+    // strictly allowlisted profile/presence fields (or clear forceLogout true -> false
+    // when not BLOCKED/SUSPENDED/disabled/deleted).
     match /users/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow create: if false;
+      allow create: if isSelf(uid) && isValidUserSelfCreate(request.resource.data, uid);
       allow update: if resource != null && (
         (isOwner() && isValidUserOwnerUpdate(request.resource.data, resource.data))
         || (
           isSelf(uid)
-          && resource.data.get('accountStatus', '') != 'BLOCKED'
-          && resource.data.get('accountStatus', '') != 'SUSPENDED'
-          && resource.data.get('accountStatus', '') != 'REJECTED'
-          && resource.data.get('disabled', false) != true
-          && resource.data.get('accountDeleted', false) != true
+          && !isUserRestrictedOrDeleted(resource.data)
           && isValidUserSelfUpdate(request.resource.data, resource.data)
+        )
+        || (
+          isSelf(uid)
+          && isForceLogoutClearOnly(request.resource.data, resource.data)
         )
       );
       allow delete: if isOwner();
@@ -809,17 +1485,32 @@ service cloud.firestore {
     // Non-PII public directory profile.
     // Approved users can only read APPROVED profiles (cannot enumerate pending/blocked/rejected/suspended users).
     // Owner can create, update, and delete (validated, zero PII allowed).
+    // Self can create/update own profile ONLY when accountStatus matches users/{uid}.accountStatus.
     match /publicProfiles/{uid} {
       allow read: if isOwner()
         || isSelf(uid)
         || (isApprovedUser() && resource != null && resource.data.get('accountStatus', '') == 'APPROVED');
-      allow create: if isOwner()
+      allow create: if isValidPublicProfile(request.resource.data, uid)
+        && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt))
+        && (
+          isOwner()
+          || (
+            isSelf(uid)
+            && selfMatchesUserAccountStatus(request.auth.uid, request.resource.data.accountStatus)
+          )
+        );
+      allow update: if resource != null
         && isValidPublicProfile(request.resource.data, uid)
-        && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt));
-      allow update: if isOwner()
-        && resource != null
-        && isValidPublicProfile(request.resource.data, uid)
-        && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+        && areImmutableFieldsUnchanged(['uid', 'createdAt'])
+        && (
+          isOwner()
+          || (
+            isSelf(uid)
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            && selfMatchesUserAccountStatus(request.auth.uid, request.resource.data.accountStatus)
+          )
+        );
       allow delete: if isOwner();
     }
 
@@ -846,48 +1537,121 @@ service cloud.firestore {
       }
     }
 
-    // Pending/reviewed registration requests (self can read own; owner can read/update/delete).
+    // Pending/reviewed registration requests.
+    // Self can read and create own request matching users/{uid}.accountStatus;
+    // owner can read/update/delete.
     match /registrationRequests/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow create: if false;
+      allow create: if isSelf(uid)
+        && isValidRegistrationRequestCreate(request.resource.data, uid);
       allow update: if isOwner()
         && resource != null
         && isValidRegistrationRequestUpdate(request.resource.data, resource.data);
       allow delete: if isOwner();
     }
 
-    // Encrypted 1:1 conversations and KMS-wrapped message envelopes.
-    // Non-owners strictly read-only participant access; NO client message creation.
-    // Owner can read, moderate (update validated flags), and delete.
+    // Spark-free direct 1:1 conversations and messages with real block/restriction enforcement.
     match /conversations/{conversationId} {
-      allow read: if isOwner()
+      allow list: if isOwner()
         || (
           isApprovedUser()
           && resource != null
           && resource.data.get('participants', []) is list
           && request.auth.uid in resource.data.get('participants', [])
         );
-      allow create: if false;
-      allow update: if isOwner()
-        && resource != null
-        && isValidConversationOwnerUpdate(request.resource.data, resource.data);
+      allow get: if isOwner()
+        || (
+          isApprovedUser()
+          && (
+            (
+              resource != null
+              && resource.data.get('participants', []) is list
+              && request.auth.uid in resource.data.get('participants', [])
+            )
+            || (
+              resource == null
+              && isValidPairIdString(conversationId)
+              && conversationId != request.auth.uid + '_' + request.auth.uid
+              && (
+                hasNonEmptyPrefix(conversationId, request.auth.uid + '_')
+                || hasNonEmptySuffix(conversationId, '_' + request.auth.uid)
+              )
+            )
+          )
+        );
+      allow create: if isApprovedUser()
+        && isMessagingAllowedBySystem()
+        && isValidConversationCreate(request.resource.data, conversationId)
+        && isApprovedUid(
+          request.resource.data.participants[0] == request.auth.uid
+            ? request.resource.data.participants[1]
+            : request.resource.data.participants[0]
+        )
+        && !isBlockedOrRestricted(
+          request.auth.uid,
+          request.resource.data.participants[0] == request.auth.uid
+            ? request.resource.data.participants[1]
+            : request.resource.data.participants[0]
+        );
+      allow update: if resource != null && (
+        (isOwner() && isValidConversationOwnerUpdate(request.resource.data, resource.data))
+        || (
+          isApprovedUser()
+          && isMessagingAllowedBySystem()
+          && isValidConversationParticipantUpdate(request.resource.data, resource.data)
+        )
+      );
       allow delete: if isOwner();
 
       match /messages/{messageId} {
         allow read: if isOwner() || isConversationParticipant(conversationId);
-        allow create: if false;
-        allow update: if isOwner()
-          && resource != null
-          && isValidMessageOwnerUpdate(request.resource.data, resource.data);
+        allow create: if isApprovedUser()
+          && isMessagingAllowedBySystem()
+          && isValidPairIdString(conversationId)
+          && exists(/databases/$(database)/documents/conversations/$(conversationId))
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.get('status', 'ACTIVE') != 'LOCKED'
+          && isValidMessageCreate(
+            request.resource.data,
+            messageId,
+            conversationId,
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.get('participants', [])
+          )
+          && isApprovedUid(request.resource.data.recipientUid)
+          && !isBlockedOrRestricted(request.auth.uid, request.resource.data.recipientUid);
+        allow update: if resource != null && (
+          (isOwner() && isValidMessageOwnerUpdate(request.resource.data, resource.data))
+          || (
+            isApprovedUser()
+            && isConversationParticipant(conversationId)
+            && isValidMessageRecipientReadUpdate(request.resource.data, resource.data)
+          )
+        );
         allow delete: if isOwner();
       }
     }
 
     // Directional user blocks. Visible ONLY to the blocker or the owner.
+    // Approved users may create/update ONLY their own outgoing blocks (blockerUid_blockedUid).
     match /userBlocks/{blockId} {
-      allow read: if isOwner()
+      allow list: if isOwner()
         || (signedIn() && resource != null && resource.data.get('blockerUid', '') == request.auth.uid);
-      allow write: if false;
+      allow get: if isOwner()
+        || (
+          signedIn()
+          && (
+            (resource != null && resource.data.get('blockerUid', '') == request.auth.uid)
+            || (resource == null && hasNonEmptyPrefix(blockId, request.auth.uid + '_'))
+          )
+        );
+      allow create: if isApprovedUser()
+        && isValidUserBlock(request.resource.data, blockId)
+        && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt));
+      allow update: if isApprovedUser()
+        && resource != null
+        && resource.data.get('blockerUid', '') == request.auth.uid
+        && isValidUserBlock(request.resource.data, blockId)
+        && areImmutableFieldsUnchanged(['blockerUid', 'blockedUid', 'createdAt']);
+      allow delete: if false;
     }
 
     // Owner-level account blocks and immutable append-only history.
@@ -932,37 +1696,49 @@ service cloud.firestore {
       }
     }
 
-    // In-app Firebase support tickets & owner replies.
-    // Ticket owner can read own tickets & replies (cannot change status or create replies).
+    // In-app Firebase support tickets & replies.
+    // Approved users can create tickets (OPEN) and reply to their own non-CLOSED tickets.
     match /supportTickets/{ticketId} {
       allow read: if isOwner()
         || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
-      allow create: if false;
-      allow update: if isOwner()
-        && resource != null
-        && isValidSupportTicketOwnerUpdate(request.resource.data, resource.data);
+      allow create: if isApprovedUser()
+        && isValidSupportTicketCreate(request.resource.data, ticketId);
+      allow update: if resource != null && (
+        (isOwner() && isValidSupportTicketOwnerUpdate(request.resource.data, resource.data))
+        || (
+          isApprovedUser()
+          && resource.data.get('uid', '') == request.auth.uid
+          && resource.data.get('status', '') != 'CLOSED'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt'])
+          && 'updatedAt' in request.resource.data
+          && isValidRecentOrServerTimestamp(request.resource.data.updatedAt)
+        )
+      );
       allow delete: if false;
 
       match /replies/{replyId} {
         allow read: if isOwner() || isTicketOwner(ticketId);
-        allow create: if isOwner()
+        allow create: if isValidUidString(ticketId)
           && exists(/databases/$(database)/documents/supportTickets/$(ticketId))
-          && isValidSupportReply(request.resource.data, replyId);
+          && (
+            (isOwner() && isValidSupportReply(request.resource.data, replyId, 'OWNER'))
+            || (
+              isApprovedUser()
+              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.get('uid', '') == request.auth.uid
+              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.get('status', '') != 'CLOSED'
+              && isValidSupportReply(request.resource.data, replyId, 'USER')
+            )
+          );
         allow update, delete: if false;
       }
     }
 
     // Global platform settings (signed-in users may read 'global' only; owner reads any and writes 'global').
+    // All 4 core booleans are required on BOTH create and update (no updatedByUid).
     match /systemSettings/{docId} {
       allow read: if isOwner() || (signedIn() && docId == 'global');
       allow create: if isOwner()
         && docId == 'global'
-        && hasRequiredFields([
-          'requireApproval',
-          'registrationEnabled',
-          'messagingEnabled',
-          'maintenanceMode'
-        ])
         && isValidSystemSettings(request.resource.data);
       allow update: if isOwner()
         && docId == 'global'
@@ -1006,25 +1782,52 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
-    // FCM device tokens (private to self or owner; owner can delete on cleanup).
+    // FCM device tokens (private to self or owner; non-restricted self can register/update; owner can delete).
     match /deviceTokens/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow create, update: if false;
+      allow create: if isSelf(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(uid)).data)
+        && isValidDeviceToken(request.resource.data, uid);
+      allow update: if isSelf(uid)
+        && resource != null
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(uid)).data)
+        && isValidDeviceToken(request.resource.data, uid)
+        && areImmutableFieldsUnchanged(['uid']);
       allow delete: if isOwner();
     }
 
-    // Google Drive connection metadata only — NO OAuth tokens (private to self or owner; owner can delete).
+    // Google Drive connection metadata only — NO OAuth tokens (private to self or owner).
     match /driveConnections/{uid} {
       allow read: if isSelf(uid) || isOwner();
-      allow create, update: if false;
+      allow create: if isSelf(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(uid)).data)
+        && isValidDriveConnection(request.resource.data, uid);
+      allow update: if isSelf(uid)
+        && resource != null
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(uid)).data)
+        && isValidDriveConnection(request.resource.data, uid)
+        && areImmutableFieldsUnchanged(['uid']);
       allow delete: if isOwner();
     }
 
-    // Encrypted Google Drive backup metadata records (visible to owner or owning user; no spoofing).
+    // Encrypted Google Drive backup metadata records (visible to owner or owning user).
     match /backupRecords/{recordId} {
       allow read: if isOwner()
         || (signedIn() && resource != null && resource.data.get('uid', '') == request.auth.uid);
-      allow write: if false;
+      allow create: if isApprovedUser()
+        && isValidBackupRecord(request.resource.data)
+        && request.resource.data.uid == request.auth.uid
+        && isValidRecentOrServerTimestamp(request.resource.data.createdAt);
+      allow update: if isApprovedUser()
+        && resource != null
+        && resource.data.get('uid', '') == request.auth.uid
+        && isValidBackupRecord(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if isOwner();
     }
 
     // ===============================================================
