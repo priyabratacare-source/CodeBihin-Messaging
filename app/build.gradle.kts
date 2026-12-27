@@ -16,10 +16,10 @@ android {
         versionCode = 3
         versionName = "2.1.0"
 
-        // Universal ABI support: includes 32-bit armeabi-v7a (Infinix Smart 6 HD / Android Go)
-        // plus arm64-v8a, x86, and x86_64 for all phones and emulators.
+        // Real-device ABI support only: 32-bit armeabi-v7a (Infinix Smart 6 HD / Android Go)
+        // + 64-bit arm64-v8a (modern phones). Drops x86/x86_64 emulator libs to cut APK size sharply.
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
 
         // Set via local.properties, Gradle property, or CI secret once Web OAuth Client ID is added in Firebase Console
@@ -27,6 +27,19 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$webClientId\"")
         buildConfigField("String", "SUPPORT_EMAIL", "\"admin@codebihin.in\"")
         buildConfigField("String", "OWNER_PORTAL_URL", "\"https://owner.messaging.codebihin.in\"")
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // Signed with debug keystore so the shrunk release APK installs directly without extra setup
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures {
