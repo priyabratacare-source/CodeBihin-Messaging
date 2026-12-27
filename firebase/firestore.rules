@@ -1898,6 +1898,132 @@ service cloud.firestore {
     }
 
     // ===============================================================
+    // WhatsApp-Style Groups & WebRTC Signaling (Free Spark Tier)
+    // ===============================================================
+    function isGroupMember(groupId) {
+      return isApprovedUser()
+        && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+    }
+
+    function isGroupAdmin(groupId) {
+      return isApprovedUser()
+        && get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role in ['OWNER', 'ADMIN'];
+    }
+
+    function isGroupOwnerRole(groupId) {
+      return isApprovedUser()
+        && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid;
+    }
+
+    match /groups/{groupId} {
+      allow list: if isOwner()
+        || (isApprovedUser() && request.auth.uid in resource.data.memberIds);
+      allow get: if isOwner()
+        || (isApprovedUser() && request.auth.uid in resource.data.memberIds)
+        || (isApprovedUser() && resource.data.privacy == 'PUBLIC');
+      allow create: if isApprovedUser()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 100
+        && request.auth.uid in request.resource.data.memberIds;
+      allow update: if isOwner()
+        || isGroupAdmin(groupId)
+        || (
+          isGroupMember(groupId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview', 'lastMessageAtMs', 'lastSenderName', 'updatedAt'])
+        );
+      allow delete: if isOwner() || isGroupOwnerRole(groupId);
+
+      match /members/{memberId} {
+        allow read: if isOwner() || isGroupMember(groupId);
+        allow create: if isOwner()
+          || isGroupOwnerRole(groupId)
+          || isGroupAdmin(groupId)
+          || (
+            isApprovedUser()
+            && memberId == request.auth.uid
+            && request.resource.data.role == 'OWNER'
+            && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid
+          );
+        allow update: if isOwner()
+          || isGroupOwnerRole(groupId)
+          || (isGroupAdmin(groupId) && resource.data.role != 'OWNER' && request.resource.data.role != 'OWNER')
+          || (isApprovedUser() && memberId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['muted']));
+        allow delete: if isOwner()
+          || isGroupOwnerRole(groupId)
+          || (isGroupAdmin(groupId) && resource.data.role != 'OWNER')
+          || (isApprovedUser() && memberId == request.auth.uid && resource.data.role != 'OWNER');
+      }
+
+      match /messages/{messageId} {
+        allow read: if isOwner() || isGroupMember(groupId);
+        allow create: if isApprovedUser()
+          && isGroupMember(groupId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 4000;
+        allow update: if isOwner()
+          || isGroupAdmin(groupId)
+          || (isGroupMember(groupId) && resource.data.senderId == request.auth.uid)
+          || (isGroupMember(groupId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']));
+        allow delete: if isOwner() || isGroupAdmin(groupId) || (isGroupMember(groupId) && resource.data.senderId == request.auth.uid);
+      }
+
+      match /polls/{pollId} {
+        allow read: if isOwner() || isGroupMember(groupId);
+        allow create: if isApprovedUser() && isGroupMember(groupId);
+        allow update: if isOwner() || isGroupMember(groupId);
+        allow delete: if isOwner() || isGroupAdmin(groupId);
+      }
+
+      match /events/{eventId} {
+        allow read: if isOwner() || isGroupMember(groupId);
+        allow create: if isApprovedUser() && isGroupMember(groupId);
+        allow update: if isOwner() || isGroupMember(groupId);
+        allow delete: if isOwner() || isGroupAdmin(groupId);
+      }
+
+      match /announcements/{announcementId} {
+        allow read: if isOwner() || isGroupMember(groupId);
+        allow create, update, delete: if isOwner() || isGroupAdmin(groupId);
+      }
+
+      match /invitations/{inviteId} {
+        allow read: if isOwner() || isGroupMember(groupId);
+        allow create, update, delete: if isOwner() || isGroupAdmin(groupId);
+      }
+
+      match /joinRequests/{requestId} {
+        allow read: if isOwner() || isGroupAdmin(groupId) || (isApprovedUser() && resource.data.userId == request.auth.uid);
+        allow create: if isApprovedUser() && request.resource.data.userId == request.auth.uid;
+        allow update, delete: if isOwner() || isGroupAdmin(groupId);
+      }
+
+      match /auditLogs/{logId} {
+        allow read: if isOwner() || isGroupAdmin(groupId);
+        allow create: if isOwner() || isGroupMember(groupId);
+        allow update, delete: if false;
+      }
+    }
+
+    // 1-to-1 WebRTC call signaling
+    match /calls/{callId} {
+      allow read: if isOwner()
+        || (isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid));
+      allow create: if isApprovedUser() && request.resource.data.callerUid == request.auth.uid;
+      allow update: if isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow delete: if isOwner() || (isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid));
+
+      match /offerCandidates/{candidateId} {
+        allow read, create: if isApprovedUser();
+      }
+      match /answerCandidates/{candidateId} {
+        allow read, create: if isApprovedUser();
+      }
+    }
+
+    // ===============================================================
     // Default Catch-All Deny
     // ===============================================================
     match /{document=**} {

@@ -164,4 +164,134 @@ sealed class AppDestination {
     data class SupportThread(val ticket: SupportTicket) : AppDestination()
     data object PrivacyPolicy : AppDestination()
     data object About : AppDestination()
+    data object CreateGroup : AppDestination()
+    data class GroupChat(val groupId: String, val groupName: String) : AppDestination()
+    data class GroupInfo(val groupId: String) : AppDestination()
 }
+
+// --- WhatsApp-Style Group Messaging Models ---
+
+enum class GroupRole(val raw: String) {
+    OWNER("OWNER"),
+    ADMIN("ADMIN"),
+    MODERATOR("MODERATOR"),
+    MEMBER("MEMBER"),
+    RESTRICTED("RESTRICTED");
+
+    companion object {
+        fun from(value: String?): GroupRole =
+            entries.firstOrNull { it.raw.equals(value, ignoreCase = true) } ?: MEMBER
+    }
+}
+
+data class GroupItem(
+    val groupId: String = "",
+    val name: String = "",
+    val description: String = "",
+    val photoUrl: String = "",
+    val ownerId: String = "",
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val privacy: String = "PRIVATE", // PRIVATE or PUBLIC
+    val memberCount: Int = 1,
+    val memberIds: List<String> = emptyList(),
+    val messagePermission: String = "EVERYONE", // EVERYONE, ADMINS_ONLY, ADMINS_AND_MODS
+    val infoPermission: String = "ADMINS_ONLY", // EVERYONE, ADMINS_ONLY
+    val inviteLinkEnabled: Boolean = true,
+    val requireJoinApproval: Boolean = false,
+    val lastMessagePreview: String = "",
+    val lastMessageAtMs: Long = 0L,
+    val lastSenderName: String = "",
+    val pinnedMessageId: String = "",
+    val communityId: String = "" // Future-ready Communities link
+)
+
+data class GroupMember(
+    val userId: String = "",
+    val displayName: String = "",
+    val photoUrl: String = "",
+    val role: GroupRole = GroupRole.MEMBER,
+    val status: String = "ACTIVE",
+    val joinedAtMs: Long = 0L,
+    val muted: Boolean = false,
+    val restricted: Boolean = false
+)
+
+data class GroupMessage(
+    val messageId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val messageType: String = "TEXT", // TEXT, IMAGE, FILE, LOCATION, POLL, EVENT, ANNOUNCEMENT, SYSTEM
+    val text: String = "",
+    val mediaUrl: String = "",
+    val replyToId: String = "",
+    val replyToText: String = "",
+    val reactions: Map<String, String> = emptyMap(), // uid -> emoji
+    val mentions: List<String> = emptyList(),
+    val pinned: Boolean = false,
+    val edited: Boolean = false,
+    val deletedForEveryone: Boolean = false,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val status: String = "SENT",
+    val createdAtMs: Long = 0L
+)
+
+data class GroupPollOption(
+    val id: String = "",
+    val text: String = "",
+    val voterIds: List<String> = emptyList()
+)
+
+data class GroupPoll(
+    val pollId: String = "",
+    val question: String = "",
+    val options: List<GroupPollOption> = emptyList(),
+    val allowMultiple: Boolean = false,
+    val anonymous: Boolean = false,
+    val closed: Boolean = false,
+    val createdBy: String = "",
+    val createdAtMs: Long = 0L
+)
+
+data class GroupEvent(
+    val eventId: String = "",
+    val title: String = "",
+    val description: String = "",
+    val location: String = "",
+    val eventTimeMs: Long = 0L,
+    val goingIds: List<String> = emptyList(),
+    val maybeIds: List<String> = emptyList(),
+    val notGoingIds: List<String> = emptyList(),
+    val cancelled: Boolean = false,
+    val createdBy: String = "",
+    val createdAtMs: Long = 0L
+)
+
+data class GroupAnnouncement(
+    val announcementId: String = "",
+    val title: String = "",
+    val body: String = "",
+    val pinned: Boolean = false,
+    val createdBy: String = "",
+    val createdAtMs: Long = 0L
+)
+
+data class GroupInvite(
+    val inviteId: String = "",
+    val token: String = "",
+    val active: Boolean = true,
+    val maxUses: Int = 0,
+    val useCount: Int = 0,
+    val expiresAtMs: Long = 0L,
+    val createdBy: String = ""
+)
+
+data class GroupJoinRequest(
+    val requestId: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val status: String = "PENDING", // PENDING, APPROVED, REJECTED
+    val createdAtMs: Long = 0L
+)
+
