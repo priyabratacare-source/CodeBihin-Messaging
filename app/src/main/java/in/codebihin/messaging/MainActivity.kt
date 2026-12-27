@@ -32,6 +32,10 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Result read dynamically from NotificationManagerCompat */ }
 
+    private val multiPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* Results checked dynamically */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         createMessageNotificationChannel()
@@ -55,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 CodeBihinApp(
                     liveConfig = activeUi,
                     onRequestSystemNotifications = ::requestNotificationPermission,
+                    onRequestPermissions = { perms -> multiPermissionLauncher.launch(perms) },
                     onMailSupport = ::openSupportEmailIntent,
                     onPostLocalNotification = ::showLocalOwnerNotification
                 )
@@ -149,6 +154,7 @@ class MainActivity : ComponentActivity() {
 private fun CodeBihinApp(
     liveConfig: LiveUiConfig = LiveUiConfig(),
     onRequestSystemNotifications: () -> Unit,
+    onRequestPermissions: (Array<String>) -> Unit = {},
     onMailSupport: () -> Unit,
     onPostLocalNotification: (OwnerNotification) -> Unit
 ) {
@@ -158,6 +164,7 @@ private fun CodeBihinApp(
 
     val isOnline by remember(context) { NetworkMonitor.observeOnline(context) }.collectAsState(initial = true)
     var dynamicScreens by remember(context) { mutableStateOf(DynamicUiEngine.loadCache(context)) }
+    var permissionsDone by remember { mutableStateOf(prefs.getBoolean("permissions_prompted_v1", false)) }
     var showSplash by remember { mutableStateOf(true) }
     var firebaseUser by remember { mutableStateOf(CodeBihinRepository.currentUser) }
     var profile by remember { mutableStateOf<UserProfile?>(null) }
@@ -248,6 +255,22 @@ private fun CodeBihinApp(
 
     if (showSplash) {
         SplashScreen()
+        return
+    }
+
+    if (!permissionsDone) {
+        PermissionsSetupScreen(
+            darkTheme = false,
+            onRequestPermissions = onRequestPermissions,
+            onContinue = {
+                prefs.edit().putBoolean("permissions_prompted_v1", true).apply()
+                permissionsDone = true
+            },
+            onSkip = {
+                prefs.edit().putBoolean("permissions_prompted_v1", true).apply()
+                permissionsDone = true
+            }
+        )
         return
     }
 

@@ -293,54 +293,6 @@ fun AuthScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HorizontalDivider(modifier = Modifier.weight(1f))
-                    Text(
-                        "  OR  ",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CodeBihinColors.TextSecondary
-                    )
-                    HorizontalDivider(modifier = Modifier.weight(1f))
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        errorMsg = ""
-                        infoMsg = ""
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                CodeBihinRepository.signInWithGoogleCredentialManager(context)
-                            }.onFailure { err ->
-                                errorMsg = err.localizedMessage ?: "Google Sign-In could not be completed."
-                            }
-                            busy = false
-                        }
-                    },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, CodeBihinColors.BorderLight),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                ) {
-                    Text(
-                        "G",
-                        color = CodeBihinColors.PrimaryBlue,
-                        fontWeight = FontWeight.ExtraBold,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "Continue with Google",
-                        color = CodeBihinColors.TextPrimary,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
