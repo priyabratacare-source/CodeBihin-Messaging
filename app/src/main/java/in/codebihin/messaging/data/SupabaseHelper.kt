@@ -66,6 +66,27 @@ object SupabaseHelper {
                 throw IllegalStateException("Supabase upload failed (HTTP $code): ${errBody.take(200)}")
             }
             val publicUrl = "$baseUrl/storage/v1/object/public/$bucket/$objectPath"
+            // Register file name & metadata in Firestore mediaFiles registry (non-blocking)
+            runCatching {
+                val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                if (uid.isNotBlank()) {
+                    com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                        .collection("mediaFiles")
+                        .add(
+                            mapOf(
+                                "ownerUid" to uid,
+                                "roomId" to folder.take(180),
+                                "fileName" to safeName,
+                                "supabaseBucket" to bucket,
+                                "objectPath" to objectPath,
+                                "publicUrl" to publicUrl,
+                                "mimeType" to mimeType.ifBlank { "application/octet-stream" },
+                                "sizeBytes" to bytes.size.toLong(),
+                                "createdAtMs" to System.currentTimeMillis()
+                            )
+                        )
+                }
+            }
             UploadResult(publicUrl = publicUrl, path = objectPath, sizeBytes = bytes.size.toLong())
         } finally {
             conn.disconnect()

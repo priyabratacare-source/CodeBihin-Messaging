@@ -124,11 +124,28 @@ private val CodeBihinShapes = Shapes(
 )
 
 @Composable
-fun CodeBihinTheme(content: @Composable () -> Unit) {
+fun CodeBihinTheme(
+    livePrimary: Color = CodeBihinColors.PrimaryBlue,
+    liveSecondary: Color = Color(0xFF0EA5E9),
+    cardRadiusDp: Int = 16,
+    content: @Composable () -> Unit
+) {
+    val dynamicColors = LightColors.copy(
+        primary = livePrimary,
+        secondary = liveSecondary,
+        primaryContainer = livePrimary.copy(alpha = 0.12f)
+    )
+    val r = cardRadiusDp.coerceIn(6, 28)
+    val dynamicShapes = Shapes(
+        small = RoundedCornerShape((r - 6).coerceAtLeast(4).dp),
+        medium = RoundedCornerShape(r.dp),
+        large = RoundedCornerShape((r + 4).dp),
+        extraLarge = RoundedCornerShape((r + 10).dp)
+    )
     MaterialTheme(
-        colorScheme = LightColors,
+        colorScheme = dynamicColors,
         typography = CodeBihinTypography,
-        shapes = CodeBihinShapes,
+        shapes = dynamicShapes,
         content = content
     )
 }

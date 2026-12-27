@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import `in`.codebihin.messaging.data.ConversationItem
 import `in`.codebihin.messaging.data.GroupItem
+import `in`.codebihin.messaging.data.LiveUiConfig
 import `in`.codebihin.messaging.ui.components.AvatarCircle
 import `in`.codebihin.messaging.ui.components.EmptyPlaceholder
 import `in`.codebihin.messaging.ui.components.ErrorBanner
@@ -43,6 +44,7 @@ fun MainDashboardScreen(
     errorMessage: String,
     messagingEnabled: Boolean,
     appNotice: String = "",
+    liveConfig: LiveUiConfig = LiveUiConfig(),
     notificationCount: Int = 0,
     onRefresh: () -> Unit,
     onOpenConversation: (ConversationItem) -> Unit,
@@ -55,6 +57,7 @@ fun MainDashboardScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Chats, 1 = Groups
+    val headerColor = liveConfig.primaryColor
 
     val filtered = remember(conversations, searchQuery) {
         if (searchQuery.isBlank()) conversations
@@ -72,11 +75,11 @@ fun MainDashboardScreen(
     }
 
     Scaffold(
-        containerColor = CodeBihinColors.PrimaryBlue,
+        containerColor = headerColor,
         floatingActionButton = {
             FloatingActionButton(
                 onClick = if (selectedTab == 1) onCreateGroup else onOpenContacts,
-                containerColor = CodeBihinColors.PrimaryBlue,
+                containerColor = headerColor,
                 contentColor = Color.White,
                 shape = CircleShape
             ) {
@@ -88,42 +91,52 @@ fun MainDashboardScreen(
         },
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0; onRefresh() },
-                    icon = { Icon(Icons.Filled.ChatBubbleOutline, null) },
-                    label = { Text("Chats") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1; onRefresh() },
-                    icon = { Icon(Icons.Filled.Groups, null) },
-                    label = { Text("Groups") }
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = onOpenContacts,
-                    icon = { Icon(Icons.Filled.Contacts, null) },
-                    label = { Text("Contacts") }
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = onOpenNotifications,
-                    icon = {
-                        BadgedBox(badge = {
-                            if (notificationCount > 0) Badge { Text(notificationCount.coerceAtMost(99).toString()) }
-                        }) {
-                            Icon(Icons.Filled.Notifications, null)
-                        }
-                    },
-                    label = { Text("Alerts") }
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = onOpenSettings,
-                    icon = { Icon(Icons.Filled.Settings, null) },
-                    label = { Text("Settings") }
-                )
+                if (liveConfig.navShowChats) {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0; onRefresh() },
+                        icon = { Icon(Icons.Filled.ChatBubbleOutline, null) },
+                        label = { Text("Chats") }
+                    )
+                }
+                if (liveConfig.navShowGroups && liveConfig.featureGroups) {
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1; onRefresh() },
+                        icon = { Icon(Icons.Filled.Groups, null) },
+                        label = { Text("Groups") }
+                    )
+                }
+                if (liveConfig.navShowContacts && liveConfig.featureContacts) {
+                    NavigationBarItem(
+                        selected = false,
+                        onClick = onOpenContacts,
+                        icon = { Icon(Icons.Filled.Contacts, null) },
+                        label = { Text("Contacts") }
+                    )
+                }
+                if (liveConfig.navShowAlerts) {
+                    NavigationBarItem(
+                        selected = false,
+                        onClick = onOpenNotifications,
+                        icon = {
+                            BadgedBox(badge = {
+                                if (notificationCount > 0) Badge { Text(notificationCount.coerceAtMost(99).toString()) }
+                            }) {
+                                Icon(Icons.Filled.Notifications, null)
+                            }
+                        },
+                        label = { Text("Alerts") }
+                    )
+                }
+                if (liveConfig.navShowSettings) {
+                    NavigationBarItem(
+                        selected = false,
+                        onClick = onOpenSettings,
+                        icon = { Icon(Icons.Filled.Settings, null) },
+                        label = { Text("Settings") }
+                    )
+                }
             }
         }
     ) { padding ->
@@ -131,7 +144,7 @@ fun MainDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = padding.calculateBottomPadding())
-                .background(CodeBihinColors.PrimaryBlue)
+                .background(headerColor)
         ) {
             Column(
                 modifier = Modifier

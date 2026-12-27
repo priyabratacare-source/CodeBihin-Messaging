@@ -37,8 +37,23 @@ class MainActivity : ComponentActivity() {
         createMessageNotificationChannel()
 
         setContent {
-            CodeBihinTheme {
+            val liveCfgState = remember { mutableStateOf(LiveUiConfig.loadCache(this)) }
+            DisposableEffect(Unit) {
+                val reg = LiveUiConfig.listenActive(
+                    context = this@MainActivity,
+                    currentUidProvider = { CodeBihinRepository.currentUser?.uid.orEmpty() },
+                    onConfig = { liveCfgState.value = it }
+                )
+                onDispose { reg.remove() }
+            }
+            val activeUi = liveCfgState.value
+            CodeBihinTheme(
+                livePrimary = activeUi.primaryColor,
+                liveSecondary = activeUi.secondaryColor,
+                cardRadiusDp = activeUi.cardRadiusDp
+            ) {
                 CodeBihinApp(
+                    liveConfig = activeUi,
                     onRequestSystemNotifications = ::requestNotificationPermission,
                     onMailSupport = ::openSupportEmailIntent,
                     onPostLocalNotification = ::showLocalOwnerNotification
@@ -132,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CodeBihinApp(
+    liveConfig: LiveUiConfig = LiveUiConfig(),
     onRequestSystemNotifications: () -> Unit,
     onMailSupport: () -> Unit,
     onPostLocalNotification: (OwnerNotification) -> Unit
@@ -237,9 +253,9 @@ private fun CodeBihinApp(
     }
 
     // Check maintenance mode BEFORE login and inner app status screens
-    if (settings.maintenanceMode) {
+    if (settings.maintenanceMode || liveConfig.maintenanceMode) {
         MaintenanceScreen(
-            message = settings.maintenanceMessage,
+            message = if (liveConfig.maintenanceMode) liveConfig.maintenanceMessage else settings.maintenanceMessage,
             showSignOut = firebaseUser != null,
             onSignOut = signOutAction
         )
@@ -462,7 +478,8 @@ private fun CodeBihinApp(
             loading = convLoading,
             errorMessage = convError,
             messagingEnabled = settings.messagingEnabled,
-            appNotice = settings.appNotice,
+            appNotice = if (liveConfig.bannerEnabled && liveConfig.appNotice.isNotBlank()) liveConfig.appNotice else settings.appNotice,
+            liveConfig = liveConfig,
             notificationCount = ownerNotifications.size,
             onRefresh = ::refreshConversations,
             onOpenConversation = { item ->
@@ -502,9 +519,9 @@ private fun CodeBihinApp(
             myUid = currentProfile.uid,
             myName = currentProfile.displayName,
             messagingEnabled = settings.messagingEnabled,
-            callingEnabled = settings.callingEnabled,
-            liveLocationEnabled = settings.liveLocationEnabled,
-            mediaSharingEnabled = settings.mediaSharingEnabled,
+            callingEnabled = settings.callingEnabled && liveConfig.featureCalling,
+            liveLocationEnabled = settings.liveLocationEnabled && liveConfig.featureLiveLocation,
+            mediaSharingEnabled = settings.mediaSharingEnabled && liveConfig.featureMediaSharing,
             onStartCall = { callId, isVideo ->
                 destination = AppDestination.ActiveCall(callId, dest.peerUid, dest.peerName, isVideo, isIncoming = false)
             },

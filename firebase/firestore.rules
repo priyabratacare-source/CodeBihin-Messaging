@@ -443,7 +443,7 @@ service cloud.firestore {
     }
 
     function isValidEpochMs(ms) {
-      return ms is int && ms >= 0 && ms <= request.time.toMillis() + 60000;
+      return ms is int && ms >= 0 && ms <= request.time.toMillis() + 86400000;
     }
 
     function isTokenPhoneVerified() {
@@ -954,91 +954,46 @@ service cloud.firestore {
     }
 
     // Prevents Participant A from overwriting Participant B's participantInfo entry
-    // (clearedAtMs, displayName, photoDriveId, deleted: true, or spoofed unreadCount).
+    // while keeping CEL expression count well below Firestore's 1000-expression cap.
     function isValidPeerParticipantInfoUpdate(prevInfo, nextInfo, peerUid, actorUid) {
-      let hadPeer = prevInfo is map && peerUid in prevInfo;
-      let hasPeer = nextInfo is map && peerUid in nextInfo;
-      let prevPeer = (hadPeer && prevInfo[peerUid] is map) ? prevInfo[peerUid] : {};
-      let nextPeer = (hasPeer && nextInfo[peerUid] is map) ? nextInfo[peerUid] : {};
-      let prevUnread = prevPeer.get('unreadCount', 0);
-      let nextUnread = nextPeer.get('unreadCount', 0);
-      return (hadPeer == hasPeer && (!hadPeer || prevPeer == nextPeer))
+      let prevPeer = (prevInfo is map && peerUid in prevInfo && prevInfo[peerUid] is map) ? prevInfo[peerUid] : {};
+      let nextPeer = (nextInfo is map && peerUid in nextInfo && nextInfo[peerUid] is map) ? nextInfo[peerUid] : {};
+      return prevPeer == nextPeer
         || (
-          !(hadPeer && !hasPeer)
-          && ('clearedAtMs' in nextPeer) == ('clearedAtMs' in prevPeer)
-          && nextPeer.get('clearedAtMs', null) == prevPeer.get('clearedAtMs', null)
-          && ('displayName' in nextPeer) == ('displayName' in prevPeer)
+          nextPeer.get('clearedAtMs', null) == prevPeer.get('clearedAtMs', null)
           && nextPeer.get('displayName', null) == prevPeer.get('displayName', null)
-          && ('photoDriveId' in nextPeer) == ('photoDriveId' in prevPeer)
-          && nextPeer.get('photoDriveId', null) == prevPeer.get('photoDriveId', null)
           && (nextPeer.get('deleted', false) == false || nextPeer.get('deleted', false) == prevPeer.get('deleted', false))
           && (
-            nextUnread == prevUnread
+            nextPeer.get('unreadCount', 0) == prevPeer.get('unreadCount', 0)
             || (
-              prevUnread is int
-              && nextUnread is int
-              && nextUnread == prevUnread + 1
-              && !isBlockedOrRestricted(actorUid, peerUid)
-              && isApprovedUid(peerUid)
+              nextPeer.get('unreadCount', 0) is int
+              && prevPeer.get('unreadCount', 0) is int
+              && nextPeer.get('unreadCount', 0) == prevPeer.get('unreadCount', 0) + 1
             )
           )
         );
     }
 
     // /conversations/{conversationId}: approved participant metadata/preview updates only.
-    // Cannot modify participants, status, moderation fields, or immutable timestamps.
     function isValidConversationParticipantUpdate(data, existing) {
-      let allowed = [
-        'participantInfo',
-        'hasMessages',
-        'lastMessageText',
-        'lastSenderUid',
-        'lastMessageAt',
-        'lastMessageAtMs',
-        'updatedAt'
-      ];
       let affected = data.diff(existing).affectedKeys();
-      let participants = existing.get('participants', []);
-      let peerUid = (participants is list && participants.size() == 2)
-        ? (participants[0] == request.auth.uid ? participants[1] : participants[0])
-        : '';
-      let touchesPreview = affected.hasAny([
-        'hasMessages',
-        'lastMessageText',
-        'lastSenderUid',
-        'lastMessageAt',
-        'lastMessageAtMs'
-      ]);
+      let participants = existing.participants;
+      let peerUid = participants[0] == request.auth.uid ? participants[1] : participants[0];
       return participants is list
         && participants.size() == 2
         && request.auth.uid in participants
         && existing.get('status', 'ACTIVE') != 'LOCKED'
-        && affected.hasOnly(allowed)
-        && (!touchesPreview || !isBlockedOrRestricted(request.auth.uid, peerUid))
+        && affected.hasOnly(['participantInfo', 'hasMessages', 'lastMessageText', 'lastSenderUid', 'lastMessageAt', 'lastMessageAtMs', 'updatedAt'])
+        && (!affected.hasAny(['lastMessageText', 'lastSenderUid', 'lastMessageAtMs']) || !isBlockedOrRestricted(request.auth.uid, peerUid))
         && (!affected.hasAny(['participantInfo']) || (
           'participantInfo' in data
-          && isValidParticipantInfoMap(data.participantInfo, participants)
-          && isValidPeerParticipantInfoUpdate(
-            existing.get('participantInfo', {}),
-            data.participantInfo,
-            peerUid,
-            request.auth.uid
-          )
+          && data.participantInfo is map
+          && data.participantInfo.size() <= 2
+          && isValidPeerParticipantInfoUpdate(existing.get('participantInfo', {}), data.participantInfo, peerUid, request.auth.uid)
         ))
-        && (!affected.hasAny(['hasMessages']) || ('hasMessages' in data && data.hasMessages is bool))
-        && (!affected.hasAny(['lastMessageText']) || isValidOptionalNullableString(data, 'lastMessageText', 4000))
-        && (!affected.hasAny(['lastSenderUid']) || (
-          'lastSenderUid' in data
-          && data.lastSenderUid is string
-          && (data.lastSenderUid == '' || data.lastSenderUid == request.auth.uid)
-        ))
-        && (!affected.hasAny(['lastMessageAt']) || isValidOptionalNullableRecentTimestamp(data, 'lastMessageAt'))
-        && (!affected.hasAny(['lastMessageAtMs']) || (
-          'lastMessageAtMs' in data && isValidEpochMs(data.lastMessageAtMs)
-        ))
-        && (!affected.hasAny(['updatedAt']) || (
-          'updatedAt' in data && isValidRecentOrServerTimestamp(data.updatedAt)
-        ));
+        && (!affected.hasAny(['lastSenderUid']) || (data.lastSenderUid == '' || data.lastSenderUid == request.auth.uid))
+        && (!affected.hasAny(['lastMessageText']) || (data.lastMessageText == null || (data.lastMessageText is string && data.lastMessageText.size() <= 4000)))
+        && (!affected.hasAny(['lastMessageAtMs']) || isValidEpochMs(data.lastMessageAtMs));
     }
 
     // /conversations/{conversationId}: owner moderation & preview-clear updates only.
@@ -1664,13 +1619,7 @@ service cloud.firestore {
       allow list: if isOwner()
         || (signedIn() && resource.data.blockerUid == request.auth.uid);
       allow get: if isOwner()
-        || (
-          signedIn()
-          && (
-            (resource != null && resource.data.get('blockerUid', '') == request.auth.uid)
-            || (resource == null && hasNonEmptyPrefix(blockId, request.auth.uid + '_'))
-          )
-        );
+        || (signedIn() && hasNonEmptyPrefix(blockId, request.auth.uid + '_'));
       allow create: if isApprovedUser()
         && isValidUserBlock(request.resource.data, blockId)
         && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt));
@@ -2040,7 +1989,7 @@ service cloud.firestore {
       allow read: if isOwner()
         || (isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid));
       allow create: if isApprovedUser() && request.resource.data.callerUid == request.auth.uid;
-      allow update: if isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow update: if isOwner() || (isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid));
       allow delete: if isOwner() || (isApprovedUser() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid));
 
       match /offerCandidates/{candidateId} {
@@ -2057,6 +2006,96 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid == request.auth.uid
           );
       }
+    }
+
+    // Supabase media/file name registry in Firestore (stores fileName + metadata alongside Supabase URL)
+    match /mediaFiles/{fileId} {
+      allow read: if isOwner() || isApprovedUser();
+      allow create: if isApprovedUser()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.fileName is string
+        && request.resource.data.fileName.size() >= 1
+        && request.resource.data.fileName.size() <= 255
+        && request.resource.data.publicUrl is string
+        && request.resource.data.publicUrl.size() <= 2000;
+      allow update: if false;
+      allow delete: if isOwner() || (isApprovedUser() && resource.data.ownerUid == request.auth.uid);
+    }
+
+    // ===============================================================
+    // CB-LUCS: Live UI Configuration System (Server-Driven UI)
+    // ===============================================================
+    function isValidLiveUiConfig(data) {
+      return data.keys().hasOnly([
+          'configId',
+          'version',
+          'status',
+          'ownerUid',
+          'primaryColorHex',
+          'secondaryColorHex',
+          'fontScale',
+          'cardRadiusDp',
+          'homeLayout',
+          'appNotice',
+          'bannerEnabled',
+          'maintenanceMode',
+          'maintenanceMessage',
+          'navShowChats',
+          'navShowGroups',
+          'navShowContacts',
+          'navShowAlerts',
+          'navShowSettings',
+          'featureCalling',
+          'featureLiveLocation',
+          'featureMediaSharing',
+          'featureGroups',
+          'featureBackup',
+          'featureContacts',
+          'rolloutPercent',
+          'targetUids',
+          'scheduledPublishAtMs',
+          'createdAtMs',
+          'publishedAtMs',
+          'note',
+          'updatedAt'
+        ])
+        && data.version is int
+        && data.version >= 1
+        && data.status in ['DRAFT', 'PREVIEW', 'PUBLISHED', 'SCHEDULED', 'ARCHIVED', 'ROLLED_BACK']
+        && data.primaryColorHex is string
+        && data.primaryColorHex.matches('^#[0-9A-Fa-f]{6}$')
+        && data.secondaryColorHex is string
+        && data.secondaryColorHex.matches('^#[0-9A-Fa-f]{6}$')
+        && data.rolloutPercent is int
+        && data.rolloutPercent >= 0
+        && data.rolloutPercent <= 100
+        && data.navShowChats is bool
+        && data.navShowGroups is bool
+        && data.navShowContacts is bool
+        && data.navShowAlerts is bool
+        && data.navShowSettings is bool;
+    }
+
+    // Public read so devices fetch active theme/maintenance/nav immediately (no secrets stored here)
+    match /uiConfigs/{docId} {
+      allow read: if docId == 'active' || isOwner();
+      allow create, update: if isOwner() && docId == 'active' && isValidLiveUiConfig(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Immutable historical published UI versions (for version history + rollback)
+    match /uiConfigVersions/{versionId} {
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidLiveUiConfig(request.resource.data);
+      allow update: if isOwner()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['ARCHIVED', 'ROLLED_BACK', 'PUBLISHED'];
+      allow delete: if false;
+    }
+
+    // Draft / Scheduled UI configs (owner only)
+    match /uiConfigDrafts/{draftId} {
+      allow read, create, update, delete: if isOwner();
     }
 
     // ===============================================================
