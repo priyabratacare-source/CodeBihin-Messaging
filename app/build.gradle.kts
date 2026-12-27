@@ -13,8 +13,14 @@ android {
         applicationId = "in.codebihin.messaging"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
+
+        // Universal ABI support: includes 32-bit armeabi-v7a (Infinix Smart 6 HD / Android Go)
+        // plus arm64-v8a, x86, and x86_64 for all phones and emulators.
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        }
 
         // Set via local.properties, Gradle property, or CI secret once Web OAuth Client ID is added in Firebase Console
         val webClientId = (project.findProperty("CODEBIHIN_WEB_CLIENT_ID") as String?) ?: ""
@@ -35,6 +41,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -56,11 +65,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 
-    // Firebase (existing codebihin-messaging project)
+    // Firebase (100% free Spark mode — Auth, Firestore, FCM)
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
-    implementation("com.google.firebase:firebase-functions")
     implementation("com.google.firebase:firebase-messaging")
 
     // Android Credential Manager + Google Sign-In
