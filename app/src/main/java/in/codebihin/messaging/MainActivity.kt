@@ -45,6 +45,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val liveCfgState = remember { mutableStateOf(LiveUiConfig.loadCache(this)) }
+            val serviceLiveCfg by LiveUiConfig.liveConfigFlow.collectAsState()
+            LaunchedEffect(serviceLiveCfg) {
+                serviceLiveCfg?.let { liveCfgState.value = it }
+            }
             DisposableEffect(Unit) {
                 val reg = LiveUiConfig.listenActive(
                     context = this@MainActivity,
@@ -66,7 +70,8 @@ class MainActivity : ComponentActivity() {
                     onRequestSystemNotifications = ::requestNotificationPermission,
                     onRequestPermissions = { perms -> multiPermissionLauncher.launch(perms) },
                     onMailSupport = ::openSupportEmailIntent,
-                    onPostLocalNotification = ::showLocalOwnerNotification
+                    onPostLocalNotification = ::showLocalOwnerNotification,
+                    onInstallApkUpdate = ::downloadAndInstallApk
                 )
             }
         }
@@ -164,6 +169,82 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { startActivity(intent) }
     }
+
+    private var apkDownloadId: Long = -1L
+    private var apkReceiver: android.content.BroadcastReceiver? = null
+
+    private fun downloadAndInstallApk(apkUrl: String, versionLabel: String) {
+        if (!apkUrl.startsWith("https://")) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            android.widget.Toast.makeText(
+                this,
+                "Allow 'Install unknown apps' for CodeBihin, then tap Update again.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            runCatching {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }.onFailure {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) }
+            }
+            return
+        }
+        runCatching {
+            val fileName = "CodeBihin-${versionLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+            val req = android.app.DownloadManager.Request(Uri.parse(apkUrl))
+                .setTitle("CodeBihin Update $versionLabel")
+                .setDescription("Downloading in-place update (chats stay safe)…")
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, fileName)
+            apkDownloadId = dm.enqueue(req)
+            android.widget.Toast.makeText(this, "Downloading update $versionLabel…", android.widget.Toast.LENGTH_SHORT).show()
+
+            apkReceiver?.let { runCatching { unregisterReceiver(it) } }
+            val receiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(ctx: Context, intent: Intent) {
+                    val id = intent.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                    if (id == apkDownloadId) {
+                        val file = java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), fileName)
+                        if (file.exists()) {
+                            val contentUri = androidx.core.content.FileProvider.getUriForFile(
+                                ctx,
+                                "$packageName.fileprovider",
+                                file
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { startActivity(installIntent) }
+                                .onFailure { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) } }
+                        }
+                        runCatching { unregisterReceiver(this) }
+                        apkReceiver = null
+                    }
+                }
+            }
+            apkReceiver = receiver
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                receiver,
+                android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) }
+        }
+    }
+
+    override fun onDestroy() {
+        apkReceiver?.let { runCatching { unregisterReceiver(it) } }
+        apkReceiver = null
+        super.onDestroy()
+    }
 }
 
 @Composable
@@ -174,7 +255,8 @@ private fun CodeBihinApp(
     onRequestSystemNotifications: () -> Unit,
     onRequestPermissions: (Array<String>) -> Unit = {},
     onMailSupport: () -> Unit,
-    onPostLocalNotification: (OwnerNotification) -> Unit
+    onPostLocalNotification: (OwnerNotification) -> Unit,
+    onInstallApkUpdate: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -182,6 +264,10 @@ private fun CodeBihinApp(
 
     val isOnline by remember(context) { NetworkMonitor.observeOnline(context) }.collectAsState(initial = true)
     var dynamicScreens by remember(context) { mutableStateOf(DynamicUiEngine.loadCache(context)) }
+    val serviceDynamicScreens by DynamicUiEngine.liveScreensFlow.collectAsState()
+    LaunchedEffect(serviceDynamicScreens) {
+        serviceDynamicScreens?.let { dynamicScreens = it }
+    }
     var permissionsDone by remember { mutableStateOf(prefs.getBoolean("permissions_prompted_v1", false)) }
     var showSplash by remember { mutableStateOf(!MainActivity.hasShownSplashThisProcess) }
     var firebaseUser by remember { mutableStateOf(CodeBihinRepository.currentUser) }
@@ -455,6 +541,36 @@ private fun CodeBihinApp(
     var driveInfo by remember { mutableStateOf(DriveConnectionInfo()) }
     var backups by remember { mutableStateOf<List<BackupRecord>>(emptyList()) }
     var ownerNotifications by remember { mutableStateOf<List<OwnerNotification>>(emptyList()) }
+    val supaNotifications by OwnerUpdatesApi.ownerNotificationsFlow.collectAsState()
+    val serviceLatestRelease by OwnerUpdatesApi.latestReleaseFlow.collectAsState()
+    var latestRelease by remember(context) { mutableStateOf(OwnerUpdatesApi.loadCachedRelease(context)) }
+    LaunchedEffect(serviceLatestRelease) {
+        if (serviceLatestRelease != null) latestRelease = serviceLatestRelease
+    }
+    val mergedNotifications = remember(ownerNotifications, supaNotifications, currentProfile.uid) {
+        val supaFiltered = supaNotifications.filter { it.targetType == "ALL" || it.targetUid == currentProfile.uid }
+        (supaFiltered + ownerNotifications).distinctBy { it.id }.sortedByDescending { it.sentAtMs }
+    }
+    LaunchedEffect(currentProfile.uid) {
+        runCatching {
+            val fetched = OwnerUpdatesApi.fetchOwnerNotifications(40)
+                .filter { it.targetType == "ALL" || it.targetUid == currentProfile.uid }
+            if (fetched.isNotEmpty()) OwnerUpdatesApi.emitNotifications(fetched)
+        }
+        runCatching {
+            val rel = OwnerUpdatesApi.fetchLatestRelease()
+            if (rel != null) {
+                OwnerUpdatesApi.saveCachedRelease(context, rel)
+                latestRelease = rel
+                if (rel.configSnapshotJson.isNotBlank() && rel.configSnapshotJson != "{}") {
+                    LiveUiConfig.applyJsonSnapshot(context, rel.configSnapshotJson, currentProfile.uid)
+                }
+                if (rel.screensSnapshotJson.isNotBlank() && rel.screensSnapshotJson != "[]") {
+                    DynamicUiEngine.applyJsonArraySnapshot(context, rel.screensSnapshotJson)
+                }
+            }
+        }
+    }
 
     fun refreshConversations() {
         scope.launch {
@@ -531,7 +647,9 @@ private fun CodeBihinApp(
         }
         val notifReg = CodeBihinRepository.listenOwnerNotifications(currentProfile.uid) { list ->
             ownerNotifications = list
-            val seen = prefs.getStringSet("seen_notif_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+            val syncPrefs = context.getSharedPreferences("codebihin_sync_seen", Context.MODE_PRIVATE)
+            val seenKey = "seen_notif_${currentProfile.uid}"
+            val seen = syncPrefs.getStringSet(seenKey, emptySet())?.toMutableSet() ?: mutableSetOf()
             var changed = false
             list.forEach { n ->
                 if (n.id !in seen) {
@@ -542,7 +660,7 @@ private fun CodeBihinApp(
                     changed = true
                 }
             }
-            if (changed) prefs.edit().putStringSet("seen_notif_ids", seen).apply()
+            if (changed) syncPrefs.edit().putStringSet(seenKey, seen.toList().takeLast(200).toSet()).apply()
         }
         onDispose {
             blockReg.remove()
@@ -605,7 +723,7 @@ private fun CodeBihinApp(
             liveConfig = liveConfig,
             dynamicScreens = dynamicScreens,
             isOnline = isOnline,
-            notificationCount = ownerNotifications.size,
+            notificationCount = mergedNotifications.size,
             onRefresh = ::refreshConversations,
             onOpenConversation = { item ->
                 destination = AppDestination.Conversation(
@@ -628,7 +746,9 @@ private fun CodeBihinApp(
         )
 
         AppDestination.Notifications -> NotificationsScreen(
-            notifications = ownerNotifications,
+            notifications = mergedNotifications,
+            latestRelease = latestRelease,
+            onInstallApkUpdate = onInstallApkUpdate,
             onBack = { destination = AppDestination.Chats }
         )
 

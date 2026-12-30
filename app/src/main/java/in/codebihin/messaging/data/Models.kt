@@ -76,7 +76,12 @@ data class OwnerNotification(
     val targetType: String = "ALL",
     val targetUid: String = "",
     val priority: String = "normal",
-    val sentAtMs: Long = 0L
+    val sentAtMs: Long = 0L,
+    val kind: String = "ALERT",
+    val releaseVersion: String = "",
+    val changesCount: Int = 0,
+    val apkUrl: String = "",
+    val apkVersionCode: Int = 0
 )
 
 data class ConversationItem(

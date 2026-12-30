@@ -181,6 +181,46 @@ object DynamicUiEngine {
             }
         }.getOrDefault(emptyList())
     }
+
+    private val _liveScreensFlow = kotlinx.coroutines.flow.MutableStateFlow<List<DibScreen>?>(null)
+    val liveScreensFlow: kotlinx.coroutines.flow.StateFlow<List<DibScreen>?> = _liveScreensFlow
+
+    fun applyJsonArraySnapshot(context: Context, jsonArrStr: String): List<DibScreen> {
+        if (jsonArrStr.isBlank() || jsonArrStr == "[]") return emptyList()
+        val parsed = runCatching {
+            val arr = JSONArray(jsonArrStr)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val cArr = o.optJSONArray("components") ?: JSONArray()
+                val comps = (0 until cArr.length()).mapNotNull { j ->
+                    val co = cArr.optJSONObject(j) ?: return@mapNotNull null
+                    mapOf(
+                        "id" to co.optString("id"), "type" to co.optString("type"), "title" to co.optString("title"),
+                        "body" to co.optString("body"), "imageUrl" to co.optString("imageUrl"), "label" to co.optString("label"),
+                        "bgHex" to co.optString("bgHex"), "textHex" to co.optString("textHex"),
+                        "paddingDp" to co.optInt("paddingDp", 14), "radiusDp" to co.optInt("radiusDp", 16),
+                        "align" to co.optString("align", "start"), "actionType" to co.optString("actionType", "none"),
+                        "actionTarget" to co.optString("actionTarget")
+                    )
+                }
+                parseScreenMap(
+                    mapOf(
+                        "screenId" to o.optString("screenId"), "name" to o.optString("name"),
+                        "description" to o.optString("description"), "icon" to o.optString("icon"),
+                        "navLocation" to o.optString("navLocation"), "bgHex" to o.optString("bgHex"),
+                        "accentHex" to o.optString("accentHex"), "status" to o.optString("status"),
+                        "rolloutPercent" to o.optInt("rolloutPercent", 100), "version" to o.optInt("version", 1),
+                        "components" to comps
+                    )
+                )
+            }.sortedBy { it.name.lowercase() }
+        }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) {
+            saveCache(context, parsed)
+            _liveScreensFlow.value = parsed
+        }
+        return parsed
+    }
 }
 
 /**

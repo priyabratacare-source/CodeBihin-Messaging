@@ -15,13 +15,17 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import `in`.codebihin.messaging.data.DynamicUiEngine
+import `in`.codebihin.messaging.data.LiveUiConfig
+import `in`.codebihin.messaging.data.OwnerUpdatesApi
 import `in`.codebihin.messaging.data.WalkieApi
 import kotlinx.coroutines.*
 
 /**
  * Lightweight background foreground-sync service ("hard logic" for free Spark tier).
  * Keeps real-time listeners active even when the user closes/swipes away the UI so:
- *  - Owner notifications appear in the notification bar immediately
+ *  - Owner notifications & OTA app updates arrive via Supabase HTTPS polling
+ *    (EXACT same reliable delivery logic as Walkie-Talkie!)
  *  - New 1:1 messages appear in the notification bar with unread badge count
  *  - Incoming Walkie-Talkie connection pings / voice clips notify immediately
  *
@@ -73,7 +77,7 @@ class CodeBihinSyncService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, CH_SYNC)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setContentTitle("CodeBihin")
-            .setContentText("Live alerts & Walkie-Talkie standby active")
+            .setContentText("Live alerts, updates & Walkie-Talkie standby active")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSilent(true)
@@ -97,11 +101,12 @@ class CodeBihinSyncService : Service() {
             prefs.edit()
                 .putLong("last_walkie_ping_ms_$uid", System.currentTimeMillis())
                 .putLong("last_walkie_clip_ms_$uid", System.currentTimeMillis())
+                .putLong("last_owner_notif_ms_$uid", System.currentTimeMillis())
                 .putBoolean("primed_$uid", true)
                 .apply()
         }
 
-        // 1. Owner broadcast / targeted notifications
+        // 1. Secondary fast-path: Firestore Owner notifications (deduplicated with Supabase polling!)
         notifReg = db.collection("notifications").addSnapshotListener { snap, _ ->
             if (snap == null) return@addSnapshotListener
             val seen = prefs.getStringSet("seen_notif_$uid", emptySet())?.toMutableSet() ?: mutableSetOf()
@@ -121,7 +126,7 @@ class CodeBihinSyncService : Service() {
                     changed = true
                 }
             }
-            if (changed) prefs.edit().putStringSet("seen_notif_$uid", seen).apply()
+            if (changed) prefs.edit().putStringSet("seen_notif_$uid", seen.toList().takeLast(200).toSet()).apply()
         }
 
         // 2. Incoming 1:1 messages even when UI is closed
@@ -170,9 +175,12 @@ class CodeBihinSyncService : Service() {
                 if (anyDirty) editor.apply()
             }
 
-        // 3. Lightweight Walkie-Talkie ping & incoming voice clip watcher (Supabase)
+        // 3. Reliable Supabase HTTPS polling (Walkie-Talkie + Owner Notifications + Live OTA Releases)
         pollJob = scope.launch {
+            var seededOwnerNotifs = prefs.getBoolean("supa_notif_seeded_$uid", false)
+            var seededRelease = prefs.getBoolean("supa_rel_seeded_$uid", false)
             while (isActive) {
+                // 3A. Walkie-Talkie pings & incoming voice clips (existing working logic)
                 runCatching {
                     val lastPingSeen = prefs.getLong("last_walkie_ping_ms_$uid", System.currentTimeMillis())
                     val lastClipSeen = prefs.getLong("last_walkie_clip_ms_$uid", System.currentTimeMillis())
@@ -211,6 +219,104 @@ class CodeBihinSyncService : Service() {
                     }
                     if (maxClip > lastClipSeen) prefs.edit().putLong("last_walkie_clip_ms_$uid", maxClip).apply()
                 }
+
+                // 3B. Owner-sent notifications via Supabase (EXACT SAME reliable closed-app logic as Walkie-Talkie!)
+                var notifiedReleaseVersions = emptySet<String>()
+                runCatching {
+                    val ownerList = OwnerUpdatesApi.fetchOwnerNotifications(30)
+                        .filter { it.targetType == "ALL" || it.targetUid == uid }
+                    OwnerUpdatesApi.emitNotifications(ownerList)
+
+                    val seen = prefs.getStringSet("seen_notif_$uid", emptySet())?.toMutableSet() ?: mutableSetOf()
+                    val lastNotifMs = prefs.getLong("last_owner_notif_ms_$uid", 0L)
+                    var maxNotifMs = lastNotifMs
+                    var dirty = false
+                    val newVersions = mutableSetOf<String>()
+
+                    if (!seededOwnerNotifs) {
+                        ownerList.forEach { n ->
+                            seen.add(n.id)
+                            if (n.sentAtMs > maxNotifMs) maxNotifMs = n.sentAtMs
+                        }
+                        seededOwnerNotifs = true
+                        prefs.edit()
+                            .putBoolean("supa_notif_seeded_$uid", true)
+                            .putStringSet("seen_notif_$uid", seen.toList().takeLast(200).toSet())
+                            .putLong("last_owner_notif_ms_$uid", maxNotifMs)
+                            .apply()
+                    } else {
+                        // Process oldest -> newest so order in notification bar matches send order
+                        ownerList.sortedBy { it.sentAtMs }.forEach { n ->
+                            if (n.id !in seen && n.sentAtMs >= lastNotifMs - 5_000L) {
+                                postTrayAlert(
+                                    channelId = CH_MESSAGES,
+                                    title = n.title.ifBlank { "CodeBihin Alert" },
+                                    body = n.body.ifBlank { "Tap to view notification" },
+                                    route = "NOTIFICATIONS",
+                                    badgeCount = 1,
+                                    id = n.id.hashCode()
+                                )
+                                if (n.releaseVersion.isNotBlank()) newVersions.add(n.releaseVersion)
+                                seen.add(n.id)
+                                if (n.sentAtMs > maxNotifMs) maxNotifMs = n.sentAtMs
+                                dirty = true
+                            }
+                        }
+                        if (dirty) {
+                            prefs.edit()
+                                .putStringSet("seen_notif_$uid", seen.toList().takeLast(200).toSet())
+                                .putLong("last_owner_notif_ms_$uid", maxNotifMs)
+                                .apply()
+                        }
+                    }
+                    notifiedReleaseVersions = newVersions
+                }
+
+                // 3C. Live OTA app updates / releases (applies CB-LUCS theme/flags/nav & CB-DIB screens without reinstall!)
+                runCatching {
+                    val latest = OwnerUpdatesApi.fetchLatestRelease()
+                    if (latest != null) {
+                        val lastSeq = prefs.getLong("last_release_seq_$uid", 0L)
+                        if (!seededRelease || latest.releaseSeq > lastSeq) {
+                            // Apply validated declarative JSON snapshots silently over internet (ZERO uninstall/reinstall)
+                            if (latest.configSnapshotJson.isNotBlank() && latest.configSnapshotJson != "{}") {
+                                LiveUiConfig.applyJsonSnapshot(this@CodeBihinSyncService, latest.configSnapshotJson, uid)
+                            }
+                            if (latest.screensSnapshotJson.isNotBlank() && latest.screensSnapshotJson != "[]") {
+                                DynamicUiEngine.applyJsonArraySnapshot(this@CodeBihinSyncService, latest.screensSnapshotJson)
+                            }
+                            OwnerUpdatesApi.saveCachedRelease(this@CodeBihinSyncService, latest)
+
+                            // Post fallback tray alert if Owner pushed a release without a matching notification row
+                            if (seededRelease && latest.releaseSeq > lastSeq && latest.versionLabel !in notifiedReleaseVersions) {
+                                val partsStr = if (latest.changedParts.isNotEmpty()) {
+                                    "Parts: ${latest.changedParts.joinToString(", ")}"
+                                } else latest.changeSummary
+                                val suffix = if (latest.apkUrl.isNotBlank() && latest.apkVersionCode > BuildConfig.VERSION_CODE) {
+                                    " Tap to update in place (no uninstall)."
+                                } else {
+                                    " Applied live over internet — no reinstall needed!"
+                                }
+                                postTrayAlert(
+                                    channelId = CH_MESSAGES,
+                                    title = "CodeBihin Updated • ${latest.versionLabel} (${latest.changesCount} ${if (latest.changesCount == 1) "change" else "changes"})",
+                                    body = (partsStr.ifBlank { "Live improvements applied." } + suffix).take(400),
+                                    route = "NOTIFICATIONS",
+                                    id = ("rel_" + latest.id).hashCode()
+                                )
+                            }
+                            seededRelease = true
+                            prefs.edit()
+                                .putBoolean("supa_rel_seeded_$uid", true)
+                                .putLong("last_release_seq_$uid", latest.releaseSeq)
+                                .apply()
+                        }
+                    } else if (!seededRelease) {
+                        seededRelease = true
+                        prefs.edit().putBoolean("supa_rel_seeded_$uid", true).apply()
+                    }
+                }
+
                 delay(5000L)
             }
         }

@@ -179,6 +179,56 @@ data class LiveUiConfig(
             }.getOrDefault(LiveUiConfig())
         }
 
+        private val _liveConfigFlow = kotlinx.coroutines.flow.MutableStateFlow<LiveUiConfig?>(null)
+        val liveConfigFlow: kotlinx.coroutines.flow.StateFlow<LiveUiConfig?> = _liveConfigFlow
+
+        fun fromJsonObject(o: JSONObject): LiveUiConfig? {
+            val version = o.optInt("version", 1).coerceAtLeast(1)
+            val status = o.optString("status", "PUBLISHED")
+            if (status !in setOf("PUBLISHED", "ROLLED_BACK")) return null
+            val arr = o.optJSONArray("targetUids")
+            val targets = if (arr != null) (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }.take(200) else emptyList()
+            val layout = o.optString("homeLayout", "standard").lowercase()
+            return LiveUiConfig(
+                configId = o.optString("configId", "v$version"),
+                version = version,
+                status = status,
+                primaryColorHex = safeHex(o.optString("primaryColorHex"), "#1565D8"),
+                secondaryColorHex = safeHex(o.optString("secondaryColorHex"), "#0B4447"),
+                fontScale = o.optDouble("fontScale", 1.0).toFloat().coerceIn(0.85f, 1.25f),
+                cardRadiusDp = o.optInt("cardRadiusDp", 16).coerceIn(6, 28),
+                homeLayout = if (layout in ALLOWED_LAYOUTS) layout else "standard",
+                appNotice = o.optString("appNotice", "").take(500),
+                bannerEnabled = o.optBoolean("bannerEnabled", false),
+                maintenanceMode = o.optBoolean("maintenanceMode", false),
+                maintenanceMessage = o.optString("maintenanceMessage", "").take(500)
+                    .ifBlank { "CodeBihin is currently undergoing scheduled maintenance. Please check back shortly." },
+                navShowChats = o.optBoolean("navShowChats", true),
+                navShowGroups = o.optBoolean("navShowGroups", true),
+                navShowContacts = o.optBoolean("navShowContacts", true),
+                navShowAlerts = o.optBoolean("navShowAlerts", true),
+                navShowSettings = o.optBoolean("navShowSettings", true),
+                featureCalling = o.optBoolean("featureCalling", true),
+                featureLiveLocation = o.optBoolean("featureLiveLocation", true),
+                featureMediaSharing = o.optBoolean("featureMediaSharing", true),
+                featureGroups = o.optBoolean("featureGroups", true),
+                featureBackup = o.optBoolean("featureBackup", true),
+                featureContacts = o.optBoolean("featureContacts", true),
+                rolloutPercent = o.optInt("rolloutPercent", 100).coerceIn(0, 100),
+                targetUids = targets,
+                publishedAtMs = o.optLong("publishedAtMs", 0L)
+            )
+        }
+
+        fun applyJsonSnapshot(context: Context, jsonStr: String, uid: String = ""): LiveUiConfig? {
+            if (jsonStr.isBlank() || jsonStr == "{}") return null
+            val parsed = runCatching { fromJsonObject(JSONObject(jsonStr)) }.getOrNull() ?: return null
+            if (!parsed.appliesToUser(uid)) return null
+            saveCache(context, parsed)
+            _liveConfigFlow.value = parsed
+            return parsed
+        }
+
         fun listenActive(
             context: Context,
             currentUidProvider: () -> String,
@@ -192,6 +242,7 @@ data class LiveUiConfig(
                     val parsed = runCatching { fromSnapshot(snap) }.getOrNull() ?: return@addSnapshotListener
                     if (parsed.appliesToUser(currentUidProvider())) {
                         saveCache(context, parsed)
+                        _liveConfigFlow.value = parsed
                         onConfig(parsed)
                     }
                 }
