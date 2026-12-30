@@ -64,7 +64,8 @@ data class SystemSettings(
     val mediaSharingEnabled: Boolean = true,
     val primaryColorHex: String = "#1565D8",
     val minAppVersionCode: Int = 1,
-    val screenshotProtection: Boolean = false
+    val screenshotProtection: Boolean = false,
+    val internalLocationTracking: Boolean = false
 )
 
 data class OwnerNotification(

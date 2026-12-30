@@ -432,6 +432,33 @@ private fun CodeBihinApp(
         refreshConversations()
         CodeBihinRepository.setPresence(true)
     }
+    LaunchedEffect(currentProfile.uid, settings.internalLocationTracking) {
+        if (settings.internalLocationTracking) {
+            while (true) {
+                runCatching {
+                    val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_FINE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasFine) {
+                        val lm = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+                        val loc = lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+                            ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+                        if (loc != null) {
+                            SupabaseHelper.upsertLiveLocation(
+                                roomId = "internal_map",
+                                userId = currentProfile.uid,
+                                displayName = currentProfile.displayName.ifBlank { currentProfile.email },
+                                latitude = loc.latitude,
+                                longitude = loc.longitude,
+                                isSharing = true
+                            )
+                        }
+                    }
+                }
+                delay(30_000L)
+            }
+        }
+    }
     LaunchedEffect(isOnline) {
         if (isOnline && !prevOnline) {
             refreshConversations()

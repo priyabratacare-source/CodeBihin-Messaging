@@ -1,6 +1,7 @@
 package `in`.codebihin.messaging.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -195,6 +196,36 @@ fun InfoBanner(message: String, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodySmall,
             color = CodeBihinColors.PrimaryBlueDark
         )
+    }
+}
+
+@Composable
+fun EncryptionNoticeBanner(onLearnMore: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        color = Color(0xFFFFF8DB),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "🔒 Messages and calls are protected with CodeBihin security. Tap Learn more to read our Privacy Policy.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF78350F),
+                textAlign = TextAlign.Center
+            )
+            Text(
+                "Learn more",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF0B4447),
+                modifier = Modifier.clickable(onClick = onLearnMore).padding(top = 2.dp)
+            )
+        }
     }
 }
 

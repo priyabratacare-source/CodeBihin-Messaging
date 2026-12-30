@@ -167,7 +167,8 @@ object CodeBihinRepository {
             mediaSharingEnabled = snap.getBoolean("mediaSharingEnabled") ?: true,
             primaryColorHex = snap.getString("primaryColorHex") ?: "#1565D8",
             minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt(),
-            screenshotProtection = snap.getBoolean("screenshotProtection") ?: false
+            screenshotProtection = snap.getBoolean("screenshotProtection") ?: false,
+            internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false
         )
     }
 
@@ -329,7 +330,8 @@ object CodeBihinRepository {
                     mediaSharingEnabled = snap.getBoolean("mediaSharingEnabled") ?: true,
                     primaryColorHex = snap.getString("primaryColorHex") ?: "#1565D8",
                     minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt(),
-                    screenshotProtection = snap.getBoolean("screenshotProtection") ?: false
+                    screenshotProtection = snap.getBoolean("screenshotProtection") ?: false,
+                    internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false
                 )
             )
         }

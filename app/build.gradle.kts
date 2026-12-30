@@ -13,8 +13,8 @@ android {
         applicationId = "in.codebihin.messaging"
         minSdk = 23
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.5.0"
+        versionCode = 9
+        versionName = "2.6.0"
 
         // Real-device ABI support only: 32-bit armeabi-v7a (Infinix Smart 6 HD / Android Go)
         // + 64-bit arm64-v8a (modern phones). Drops x86/x86_64 emulator libs to cut APK size sharply.
