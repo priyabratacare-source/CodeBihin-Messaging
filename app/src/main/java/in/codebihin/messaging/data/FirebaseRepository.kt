@@ -168,7 +168,8 @@ object CodeBihinRepository {
             primaryColorHex = snap.getString("primaryColorHex") ?: "#1565D8",
             minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt(),
             screenshotProtection = snap.getBoolean("screenshotProtection") ?: false,
-            internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false
+            internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false,
+            walkieEnabled = snap.getBoolean("walkieEnabled") ?: true
         )
     }
 
@@ -331,7 +332,8 @@ object CodeBihinRepository {
                     primaryColorHex = snap.getString("primaryColorHex") ?: "#1565D8",
                     minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt(),
                     screenshotProtection = snap.getBoolean("screenshotProtection") ?: false,
-                    internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false
+                    internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false,
+                    walkieEnabled = snap.getBoolean("walkieEnabled") ?: true
                 )
             )
         }

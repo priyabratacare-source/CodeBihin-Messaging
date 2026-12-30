@@ -65,7 +65,8 @@ data class SystemSettings(
     val primaryColorHex: String = "#1565D8",
     val minAppVersionCode: Int = 1,
     val screenshotProtection: Boolean = false,
-    val internalLocationTracking: Boolean = false
+    val internalLocationTracking: Boolean = false,
+    val walkieEnabled: Boolean = true
 )
 
 data class OwnerNotification(
@@ -196,6 +197,7 @@ sealed class AppDestination {
     data class GroupInfo(val groupId: String) : AppDestination()
     data class DynamicPage(val screenId: String) : AppDestination()
     data object Status : AppDestination()
+    data object WalkieTalkie : AppDestination()
 }
 
 // --- WhatsApp-Style Group Messaging Models ---

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SettingsVoice
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,6 +60,7 @@ fun MainDashboardScreen(
     onOpenContacts: () -> Unit,
     onOpenNotifications: () -> Unit = {},
     onOpenStatus: () -> Unit = {},
+    onOpenWalkieTalkie: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenDynamicScreen: (DibScreen) -> Unit = {}
 ) {
@@ -195,6 +197,9 @@ fun MainDashboardScreen(
                         )
                     }
                     Row {
+                        IconButton(onClick = onOpenWalkieTalkie) {
+                            Icon(Icons.Filled.SettingsVoice, contentDescription = "Walkie-Talkie", tint = Color.White)
+                        }
                         IconButton(onClick = onCreateGroup) {
                             Icon(Icons.Filled.GroupAdd, contentDescription = "Create Group", tint = Color.White)
                         }

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.SettingsVoice
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,6 +61,7 @@ fun SettingsScreen(
     onOpenProfile: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenCallSettings: () -> Unit = {},
+    onOpenWalkieTalkie: () -> Unit = {},
     onOpenBlockedUsers: () -> Unit,
     onOpenChatBackup: () -> Unit,
     onOpenContactUs: () -> Unit,
@@ -67,6 +70,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val ctx = LocalContext.current
     Scaffold(
         containerColor = Color.White,
         topBar = { SimpleBackTopBar(title = "Settings", onBack = onBack) }
@@ -90,6 +94,7 @@ fun SettingsScreen(
                     AvatarCircle(
                         name = profile.displayName.ifBlank { "C" },
                         size = 92.dp,
+                        photoUrl = profile.photoUrl,
                         backgroundColor = CodeBihinColors.PrimaryBlueLight,
                         contentColor = CodeBihinColors.PrimaryBlueDark
                     )
@@ -133,6 +138,20 @@ fun SettingsScreen(
             SettingsRow(Icons.Filled.Person, "Account & Profile", onClick = onOpenProfile)
             SettingsRow(Icons.Filled.Notifications, "Notifications", onClick = onOpenNotifications)
             SettingsRow(Icons.Filled.Call, "Call Settings", onClick = onOpenCallSettings)
+            SettingsRow(Icons.Filled.SettingsVoice, "Walkie-Talkie (Push-to-Talk)", onClick = onOpenWalkieTalkie)
+            SettingsRow(Icons.Filled.BatteryChargingFull, "Background Live Sync (Battery)", onClick = {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    runCatching {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:${ctx.packageName}")
+                        )
+                        ctx.startActivity(intent)
+                    }.onFailure {
+                        runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }
+                }
+            })
             SettingsRow(Icons.Filled.Block, "Blocked Users", onClick = onOpenBlockedUsers)
             SettingsRow(Icons.Filled.Backup, "Chat Backup (Google Drive)", onClick = onOpenChatBackup)
 

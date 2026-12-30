@@ -36,9 +36,12 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* Results checked dynamically */ }
 
+    private val pendingNavIntent = mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         createMessageNotificationChannel()
+        pendingNavIntent.value = intent
 
         setContent {
             val liveCfgState = remember { mutableStateOf(LiveUiConfig.loadCache(this)) }
@@ -58,6 +61,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 CodeBihinApp(
                     liveConfig = activeUi,
+                    navIntent = pendingNavIntent.value,
+                    onConsumeNavIntent = { pendingNavIntent.value = null },
                     onRequestSystemNotifications = ::requestNotificationPermission,
                     onRequestPermissions = { perms -> multiPermissionLauncher.launch(perms) },
                     onMailSupport = ::openSupportEmailIntent,
@@ -67,10 +72,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingNavIntent.value = intent
+    }
+
     override fun onStart() {
         super.onStart()
         if (CodeBihinRepository.currentUser != null) {
             CoroutineScope(Dispatchers.IO).launch { CodeBihinRepository.setPresence(true) }
+            CodeBihinSyncService.startSafe(this)
         }
     }
 
@@ -79,6 +91,10 @@ class MainActivity : ComponentActivity() {
         if (CodeBihinRepository.currentUser != null) {
             CoroutineScope(Dispatchers.IO).launch { CodeBihinRepository.setPresence(false) }
         }
+    }
+
+    companion object {
+        var hasShownSplashThisProcess: Boolean = false
     }
 
     private fun createMessageNotificationChannel() {
@@ -153,6 +169,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CodeBihinApp(
     liveConfig: LiveUiConfig = LiveUiConfig(),
+    navIntent: Intent? = null,
+    onConsumeNavIntent: () -> Unit = {},
     onRequestSystemNotifications: () -> Unit,
     onRequestPermissions: (Array<String>) -> Unit = {},
     onMailSupport: () -> Unit,
@@ -165,7 +183,7 @@ private fun CodeBihinApp(
     val isOnline by remember(context) { NetworkMonitor.observeOnline(context) }.collectAsState(initial = true)
     var dynamicScreens by remember(context) { mutableStateOf(DynamicUiEngine.loadCache(context)) }
     var permissionsDone by remember { mutableStateOf(prefs.getBoolean("permissions_prompted_v1", false)) }
-    var showSplash by remember { mutableStateOf(true) }
+    var showSplash by remember { mutableStateOf(!MainActivity.hasShownSplashThisProcess) }
     var firebaseUser by remember { mutableStateOf(CodeBihinRepository.currentUser) }
     var profile by remember { mutableStateOf<UserProfile?>(null) }
     var profileLoaded by remember { mutableStateOf(false) }
@@ -187,7 +205,10 @@ private fun CodeBihinApp(
     }
 
     LaunchedEffect(Unit) {
-        delay(800)
+        if (!MainActivity.hasShownSplashThisProcess) {
+            delay(500)
+            MainActivity.hasShownSplashThisProcess = true
+        }
         showSplash = false
     }
 
@@ -276,6 +297,8 @@ private fun CodeBihinApp(
 
     val signOutAction: () -> Unit = {
         clearForcedStatus()
+        CodeBihinSyncService.stopSafe(context)
+        context.getSharedPreferences("codebihin_nav_state", Context.MODE_PRIVATE).edit().clear().apply()
         CodeBihinRepository.signOut()
     }
 
@@ -395,8 +418,31 @@ private fun CodeBihinApp(
         AccountStatus.APPROVED -> Unit
     }
 
-    // Approved user navigation stack + real-time listeners
-    var destination by remember { mutableStateOf<AppDestination>(AppDestination.Chats) }
+    // Approved user navigation stack + EXACT screen resume ("hard logic")
+    val navPrefs = remember { context.getSharedPreferences("codebihin_nav_state", Context.MODE_PRIVATE) }
+    var destination by remember { mutableStateOf(loadLastDestination(navPrefs)) }
+    LaunchedEffect(destination) {
+        saveLastDestination(navPrefs, destination)
+    }
+    LaunchedEffect(currentProfile.uid) {
+        CodeBihinSyncService.startSafe(context)
+    }
+    LaunchedEffect(navIntent) {
+        val route = navIntent?.getStringExtra("open_route") ?: return@LaunchedEffect
+        when (route) {
+            "WALKIE" -> destination = AppDestination.WalkieTalkie
+            "NOTIFICATIONS" -> destination = AppDestination.Notifications
+            "CONVERSATION" -> {
+                val cid = navIntent.getStringExtra("conv_id").orEmpty()
+                val pUid = navIntent.getStringExtra("peer_uid").orEmpty()
+                val pName = navIntent.getStringExtra("peer_name").orEmpty().ifBlank { "Chat" }
+                if (cid.isNotBlank() && pUid.isNotBlank()) {
+                    destination = AppDestination.Conversation(cid, pUid, pName)
+                }
+            }
+        }
+        onConsumeNavIntent()
+    }
     var conversations by remember { mutableStateOf<List<ConversationItem>>(emptyList()) }
     var groups by remember { mutableStateOf<List<GroupItem>>(emptyList()) }
     val groupRepo = remember { GroupRepository() }
@@ -542,6 +588,7 @@ private fun CodeBihinApp(
                 is AppDestination.GroupInfo -> AppDestination.Chats
                 is AppDestination.DynamicPage -> AppDestination.Chats
                 AppDestination.Status -> AppDestination.Chats
+                AppDestination.WalkieTalkie -> AppDestination.Chats
                 AppDestination.Chats -> AppDestination.Chats
             }
         }
@@ -575,6 +622,7 @@ private fun CodeBihinApp(
             onOpenContacts = { destination = AppDestination.Contacts },
             onOpenNotifications = { destination = AppDestination.Notifications },
             onOpenStatus = { destination = AppDestination.Status },
+            onOpenWalkieTalkie = { destination = AppDestination.WalkieTalkie },
             onOpenSettings = { destination = AppDestination.Settings },
             onOpenDynamicScreen = { dyn -> destination = AppDestination.DynamicPage(dyn.screenId) }
         )
@@ -618,6 +666,7 @@ private fun CodeBihinApp(
             onOpenProfile = { destination = AppDestination.Profile },
             onOpenNotifications = { destination = AppDestination.NotificationSettings },
             onOpenCallSettings = { destination = AppDestination.CallSettings },
+            onOpenWalkieTalkie = { destination = AppDestination.WalkieTalkie },
             onOpenBlockedUsers = { destination = AppDestination.BlockedUsers },
             onOpenChatBackup = { destination = AppDestination.ChatBackup },
             onOpenContactUs = { destination = AppDestination.ContactUs },
@@ -739,5 +788,94 @@ private fun CodeBihinApp(
             myName = currentProfile.displayName,
             onBack = { destination = AppDestination.Chats }
         )
+        AppDestination.WalkieTalkie -> WalkieTalkieScreen(
+            myUid = currentProfile.uid,
+            myName = currentProfile.displayName.ifBlank { currentProfile.email },
+            walkieEnabled = settings.walkieEnabled,
+            onBack = { destination = AppDestination.Chats }
+        )
+    }
+}
+
+private fun saveLastDestination(prefs: android.content.SharedPreferences, dest: AppDestination) {
+    val e = prefs.edit()
+    when (dest) {
+        AppDestination.Chats -> e.putString("route", "Chats")
+        AppDestination.Contacts -> e.putString("route", "Contacts")
+        AppDestination.Notifications -> e.putString("route", "Notifications")
+        AppDestination.Settings -> e.putString("route", "Settings")
+        AppDestination.Profile -> e.putString("route", "Profile")
+        AppDestination.BlockedUsers -> e.putString("route", "BlockedUsers")
+        AppDestination.NotificationSettings -> e.putString("route", "NotificationSettings")
+        AppDestination.CallSettings -> e.putString("route", "CallSettings")
+        AppDestination.ChatBackup -> e.putString("route", "ChatBackup")
+        AppDestination.ContactUs -> e.putString("route", "ContactUs")
+        AppDestination.SupportHistory -> e.putString("route", "SupportHistory")
+        AppDestination.PrivacyPolicy -> e.putString("route", "PrivacyPolicy")
+        AppDestination.About -> e.putString("route", "About")
+        AppDestination.CreateGroup -> e.putString("route", "CreateGroup")
+        AppDestination.Status -> e.putString("route", "Status")
+        AppDestination.WalkieTalkie -> e.putString("route", "WalkieTalkie")
+        is AppDestination.Conversation -> e
+            .putString("route", "Conversation")
+            .putString("conv_id", dest.conversationId)
+            .putString("peer_uid", dest.peerUid)
+            .putString("peer_name", dest.peerName)
+            .putString("peer_photo", dest.peerPhotoDriveId)
+        is AppDestination.GroupChat -> e
+            .putString("route", "GroupChat")
+            .putString("group_id", dest.groupId)
+            .putString("group_name", dest.groupName)
+        is AppDestination.GroupInfo -> e
+            .putString("route", "GroupInfo")
+            .putString("group_id", dest.groupId)
+        is AppDestination.DynamicPage -> e
+            .putString("route", "DynamicPage")
+            .putString("screen_id", dest.screenId)
+        is AppDestination.ActiveCall -> e.putString("route", "Chats") // Do not reopen dead calls
+        is AppDestination.SupportThread -> e.putString("route", "SupportHistory")
+    }
+    e.apply()
+}
+
+private fun loadLastDestination(prefs: android.content.SharedPreferences): AppDestination {
+    return when (prefs.getString("route", "Chats")) {
+        "Contacts" -> AppDestination.Contacts
+        "Notifications" -> AppDestination.Notifications
+        "Settings" -> AppDestination.Settings
+        "Profile" -> AppDestination.Profile
+        "BlockedUsers" -> AppDestination.BlockedUsers
+        "NotificationSettings" -> AppDestination.NotificationSettings
+        "CallSettings" -> AppDestination.CallSettings
+        "ChatBackup" -> AppDestination.ChatBackup
+        "ContactUs" -> AppDestination.ContactUs
+        "SupportHistory" -> AppDestination.SupportHistory
+        "PrivacyPolicy" -> AppDestination.PrivacyPolicy
+        "About" -> AppDestination.About
+        "CreateGroup" -> AppDestination.CreateGroup
+        "Status" -> AppDestination.Status
+        "WalkieTalkie" -> AppDestination.WalkieTalkie
+        "Conversation" -> {
+            val cid = prefs.getString("conv_id", "").orEmpty()
+            val pUid = prefs.getString("peer_uid", "").orEmpty()
+            val pName = prefs.getString("peer_name", "").orEmpty()
+            val pPhoto = prefs.getString("peer_photo", "").orEmpty()
+            if (cid.isNotBlank() && pUid.isNotBlank()) AppDestination.Conversation(cid, pUid, pName, pPhoto)
+            else AppDestination.Chats
+        }
+        "GroupChat" -> {
+            val gid = prefs.getString("group_id", "").orEmpty()
+            val gName = prefs.getString("group_name", "").orEmpty()
+            if (gid.isNotBlank()) AppDestination.GroupChat(gid, gName) else AppDestination.Chats
+        }
+        "GroupInfo" -> {
+            val gid = prefs.getString("group_id", "").orEmpty()
+            if (gid.isNotBlank()) AppDestination.GroupInfo(gid) else AppDestination.Chats
+        }
+        "DynamicPage" -> {
+            val sid = prefs.getString("screen_id", "").orEmpty()
+            if (sid.isNotBlank()) AppDestination.DynamicPage(sid) else AppDestination.Chats
+        }
+        else -> AppDestination.Chats
     }
 }
