@@ -449,8 +449,7 @@ private fun CodeBihinApp(
                                 userId = currentProfile.uid,
                                 displayName = currentProfile.displayName.ifBlank { currentProfile.email },
                                 latitude = loc.latitude,
-                                longitude = loc.longitude,
-                                isSharing = true
+                                longitude = loc.longitude
                             )
                         }
                     }
