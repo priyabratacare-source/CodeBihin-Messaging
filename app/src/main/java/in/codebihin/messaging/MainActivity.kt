@@ -598,23 +598,11 @@ private fun CodeBihinApp(
         if (settings.internalLocationTracking) {
             while (true) {
                 runCatching {
-                    val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context, Manifest.permission.ACCESS_FINE_LOCATION
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasFine) {
-                        val lm = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
-                        val loc = lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-                            ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
-                        if (loc != null) {
-                            SupabaseHelper.upsertLiveLocation(
-                                roomId = "internal_map",
-                                userId = currentProfile.uid,
-                                displayName = currentProfile.displayName.ifBlank { currentProfile.email },
-                                latitude = loc.latitude,
-                                longitude = loc.longitude
-                            )
-                        }
-                    }
+                    LocationTrackerHelper.syncInternalMap(
+                        context = context,
+                        uid = currentProfile.uid,
+                        displayName = currentProfile.displayName.ifBlank { currentProfile.email }
+                    )
                 }
                 delay(30_000L)
             }

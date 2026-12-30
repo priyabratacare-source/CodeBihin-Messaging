@@ -17,6 +17,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import `in`.codebihin.messaging.data.DynamicUiEngine
 import `in`.codebihin.messaging.data.LiveUiConfig
+import `in`.codebihin.messaging.data.LocationTrackerHelper
 import `in`.codebihin.messaging.data.OwnerUpdatesApi
 import `in`.codebihin.messaging.data.WalkieApi
 import kotlinx.coroutines.*
@@ -314,6 +315,25 @@ class CodeBihinSyncService : Service() {
                     } else if (!seededRelease) {
                         seededRelease = true
                         prefs.edit().putBoolean("supa_rel_seeded_$uid", true).apply()
+                    }
+                }
+
+                // 3D. Background internal_map location sync when Owner enables internalLocationTracking
+                val nowLocMs = System.currentTimeMillis()
+                val lastLocSyncMs = prefs.getLong("last_internal_loc_ms_$uid", 0L)
+                if (nowLocMs - lastLocSyncMs >= 30_000L) {
+                    prefs.edit().putLong("last_internal_loc_ms_$uid", nowLocMs).apply()
+                    runCatching {
+                        val sysSnap = com.google.android.gms.tasks.Tasks.await(
+                            db.collection("systemSettings").document("global").get()
+                        )
+                        val trackingOn = sysSnap.getBoolean("internalLocationTracking") ?: false
+                        if (trackingOn) {
+                            val name = FirebaseAuth.getInstance().currentUser?.displayName
+                                ?: FirebaseAuth.getInstance().currentUser?.email
+                                ?: uid
+                            LocationTrackerHelper.syncInternalMap(this@CodeBihinSyncService, uid, name)
+                        }
                     }
                 }
 
