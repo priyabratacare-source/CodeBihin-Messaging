@@ -23,7 +23,13 @@ data class AppReleaseInfo(
     val apkUrl: String,
     val apkVersionCode: Int,
     val mandatory: Boolean,
-    val publishedAtMs: Long
+    val publishedAtMs: Long,
+    val fileSizeBytes: Long = 0L,
+    val sha256: String = "",
+    val changedFiles: List<String> = emptyList(),
+    val unchangedEntriesCount: Int = 0,
+    val totalEntriesCount: Int = 0,
+    val patches: List<DeltaPatchInfo> = emptyList()
 )
 
 /**
@@ -58,6 +64,19 @@ object OwnerUpdatesApi {
     fun saveCachedRelease(context: Context, info: AppReleaseInfo) {
         _latestReleaseFlow.value = info
         runCatching {
+            val patchArr = JSONArray()
+            info.patches.forEach { p ->
+                patchArr.put(
+                    JSONObject().apply {
+                        put("base_version_code", p.baseVersionCode)
+                        put("base_version_label", p.baseVersionLabel)
+                        put("base_sha256", p.baseSha256)
+                        put("patch_url", p.patchUrl)
+                        put("patch_size_bytes", p.patchSizeBytes)
+                        put("saved_pct", p.savedPct)
+                    }
+                )
+            }
             val o = JSONObject().apply {
                 put("id", info.id)
                 put("version_label", info.versionLabel)
@@ -71,6 +90,12 @@ object OwnerUpdatesApi {
                 put("apk_version_code", info.apkVersionCode)
                 put("mandatory", info.mandatory)
                 put("published_at_ms", info.publishedAtMs)
+                put("file_size_bytes", info.fileSizeBytes)
+                put("sha256", info.sha256)
+                put("changed_files", JSONArray(info.changedFiles))
+                put("unchanged_entries_count", info.unchangedEntriesCount)
+                put("total_entries_count", info.totalEntriesCount)
+                put("patches", patchArr)
             }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(KEY_LATEST, o.toString())
@@ -146,6 +171,22 @@ object OwnerUpdatesApi {
         if (id.isBlank()) return null
         val partsArr = o.optJSONArray("changed_parts") ?: JSONArray()
         val parts = (0 until partsArr.length()).mapNotNull { partsArr.optString(it).takeIf(String::isNotBlank) }
+        val filesArr = o.optJSONArray("changed_files") ?: JSONArray()
+        val files = (0 until filesArr.length()).mapNotNull { filesArr.optString(it).takeIf(String::isNotBlank) }
+        val patchesArr = o.optJSONArray("patches") ?: JSONArray()
+        val patches = (0 until patchesArr.length()).mapNotNull { idx ->
+            val po = patchesArr.optJSONObject(idx) ?: return@mapNotNull null
+            val pUrl = normalizeApkUrl(po.optString("patch_url", ""))
+            if (pUrl.isBlank()) return@mapNotNull null
+            DeltaPatchInfo(
+                baseVersionCode = po.optInt("base_version_code", 0),
+                baseVersionLabel = po.optString("base_version_label", ""),
+                baseSha256 = po.optString("base_sha256", ""),
+                patchUrl = pUrl,
+                patchSizeBytes = po.optLong("patch_size_bytes", 0L),
+                savedPct = po.optDouble("saved_pct", 0.0)
+            )
+        }
         val cfgObj = o.optJSONObject("config_snapshot")
         val scrArr = o.optJSONArray("screens_snapshot")
         return AppReleaseInfo(
@@ -160,7 +201,13 @@ object OwnerUpdatesApi {
             apkUrl = normalizeApkUrl(o.optString("apk_url", "")),
             apkVersionCode = o.optInt("apk_version_code", 0),
             mandatory = o.optBoolean("mandatory", false),
-            publishedAtMs = o.optLong("published_at_ms", 0L)
+            publishedAtMs = o.optLong("published_at_ms", 0L),
+            fileSizeBytes = o.optLong("file_size_bytes", 0L),
+            sha256 = o.optString("sha256", ""),
+            changedFiles = files,
+            unchangedEntriesCount = o.optInt("unchanged_entries_count", 0),
+            totalEntriesCount = o.optInt("total_entries_count", 0),
+            patches = patches
         )
     }
 

@@ -79,25 +79,60 @@ jobs:
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
           echo "Verified $APK_OUT ($SIZE bytes, sha256=$SHA)"
 
+      - name: Build & verify CBPD1 delta patch vs previous release
+        id: delta
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PREV_TAG=$(gh release list --limit 10 --json tagName --jq '.[] | select(.tagName != "v${{ steps.meta.outputs.ver_name }}") | .tagName' | head -n1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            echo "Found previous release: $PREV_TAG"
+            if gh release download "$PREV_TAG" -p "*.apk" -O prev.apk --clobber 2>/dev/null; then
+              BT_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n1)
+              PREV_CODE=$("$BT_DIR/aapt2" dump badging prev.apk | head -n1 | grep -oE "versionCode='[0-9]+'" | grep -oE '[0-9]+')
+              NEW_TAG="v${{ steps.meta.outputs.ver_name }}"
+              PATCH_FILE="CodeBihin-patch-${PREV_TAG}-to-${NEW_TAG}.cbpd.gz"
+              PATCH_URL="https://github.com/${{ github.repository }}/releases/download/${NEW_TAG}/${PATCH_FILE}"
+              python3 scripts/build_apk_delta.py \
+                --base prev.apk --base-code "${PREV_CODE:-0}" --base-label "$PREV_TAG" \
+                --target "${{ steps.meta.outputs.apk_file }}" --target-code "${{ steps.meta.outputs.ver_code }}" --target-label "$NEW_TAG" \
+                --out "$PATCH_FILE" --meta delta-meta.json --patch-url "$PATCH_URL"
+              echo "has_patch=true" >> "$GITHUB_OUTPUT"
+              echo "patch_file=$PATCH_FILE" >> "$GITHUB_OUTPUT"
+              cat delta-meta.json
+            else
+              echo "has_patch=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "has_patch=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload low-size Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CodeBihin-Messaging-lowsize-release
-          path: ${{ steps.meta.outputs.apk_file }}
-          if-no-files-found: error
+          path: |
+            ${{ steps.meta.outputs.apk_file }}
+            delta-meta.json
+          if-no-files-found: warn
           retention-days: 14
 
-      - name: Publish direct APK to GitHub Release
+      - name: Publish direct APK & delta patch to GitHub Release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v${{ steps.meta.outputs.ver_name }}"
           APK="${{ steps.meta.outputs.apk_file }}"
+          FILES=("$APK")
+          if [ "${{ steps.delta.outputs.has_patch }}" = "true" ] && [ -f "${{ steps.delta.outputs.patch_file }}" ]; then
+            FILES+=("${{ steps.delta.outputs.patch_file }}" "delta-meta.json")
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" "$APK" \
+            gh release create "$TAG" "${FILES[@]}" \
               --target "$GITHUB_SHA" \
               --title "CodeBihin Messaging $TAG (Build ${{ steps.meta.outputs.ver_code }})" \
               --notes "Verified signed low-size release APK (v1+v2+v3 signed, targetSdk 34, minSdk 23, armeabi-v7a + arm64-v8a, Infinix Smart 6 HD compatible). Size: ${{ steps.meta.outputs.size_bytes }} bytes. SHA-256: ${{ steps.meta.outputs.sha256 }}"

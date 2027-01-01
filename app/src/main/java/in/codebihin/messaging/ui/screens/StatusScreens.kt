@@ -205,9 +205,11 @@ fun MandatoryUpdateScreen(
     requiredCode: Int,
     summary: String,
     changedParts: List<String>,
+    deltaNote: String = "",
     onUpdateNow: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val progress by `in`.codebihin.messaging.data.DeltaApkUpdater.progressFlow.collectAsState()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -244,10 +246,17 @@ fun MandatoryUpdateScreen(
             color = Color(0xFFCCFBF1),
             textAlign = TextAlign.Center
         )
-        if (changedParts.isNotEmpty() || summary.isNotBlank()) {
+        if (changedParts.isNotEmpty() || summary.isNotBlank() || deltaNote.isNotBlank()) {
             Spacer(Modifier.height(14.dp))
             Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (deltaNote.isNotBlank()) {
+                        Text(
+                            deltaNote,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFFDE047)
+                        )
+                    }
                     if (changedParts.isNotEmpty()) {
                         Text(
                             "Updated: ${changedParts.joinToString(", ")}",
@@ -265,16 +274,32 @@ fun MandatoryUpdateScreen(
                 }
             }
         }
+        if (progress.active || progress.stage.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            LinearProgressIndicator(
+                progress = { (progress.percent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(6.dp),
+                color = Color(0xFFFDE047),
+                trackColor = Color(0xFF0B4447)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "${progress.stage} ${if (progress.percent > 0) "${progress.percent}%" else ""}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF5EEAD4)
+            )
+        }
         Spacer(Modifier.height(24.dp))
         Button(
             onClick = onUpdateNow,
+            enabled = !progress.active,
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFDE047), contentColor = Color(0xFF052023)),
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) { Text("Download & Install Update") }
+        ) { Text(if (progress.active) "Updating…" else "Download & Install Update") }
         Spacer(Modifier.height(10.dp))
         Text(
-            "App features are locked until this mandatory update is installed. All chats stay safe.",
+            "Only changed files download when a delta patch matches your version. All chats stay safe.",
             style = MaterialTheme.typography.labelSmall,
             color = Color(0xFF94A3B8),
             textAlign = TextAlign.Center

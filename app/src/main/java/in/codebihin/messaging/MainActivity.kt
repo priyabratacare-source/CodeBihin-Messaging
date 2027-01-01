@@ -75,7 +75,8 @@ class MainActivity : ComponentActivity() {
                     onRequestPermissions = { perms -> multiPermissionLauncher.launch(perms) },
                     onMailSupport = ::openSupportEmailIntent,
                     onPostLocalNotification = ::showLocalOwnerNotification,
-                    onInstallApkUpdate = ::downloadAndInstallApk
+                    onInstallApkUpdate = ::downloadAndInstallApk,
+                    onInstallRelease = ::installSmartReleaseUpdate
                 )
             }
         }
@@ -285,6 +286,64 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openApkInstaller(file: java.io.File, fallbackUrl: String) {
+        val contentUri = androidx.core.content.FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            file
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(installIntent) }
+            .onFailure {
+                if (fallbackUrl.startsWith("https://")) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))) }
+                }
+            }
+    }
+
+    private fun installSmartReleaseUpdate(release: `in`.codebihin.messaging.data.AppReleaseInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            android.widget.Toast.makeText(
+                this,
+                "Allow 'Install unknown apps' for CodeBihin, then tap Update again.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            runCatching {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+            return
+        }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            val matched = runCatching {
+                `in`.codebihin.messaging.data.DeltaApkUpdater.findMatchingPatch(this@MainActivity, release)
+            }.getOrNull()
+            if (matched != null) {
+                runCatching {
+                    `in`.codebihin.messaging.data.DeltaApkUpdater.downloadAndApplyDelta(this@MainActivity, release, matched)
+                }.onSuccess { apkFile ->
+                    openApkInstaller(apkFile, release.apkUrl)
+                }.onFailure { err ->
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Delta patch unavailable (${err.localizedMessage?.take(60)}). Downloading full APK…",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    downloadAndInstallApk(release.apkUrl, release.versionLabel)
+                }
+            } else {
+                downloadAndInstallApk(release.apkUrl, release.versionLabel)
+            }
+        }
+    }
+
     override fun onDestroy() {
         apkReceiver?.let { runCatching { unregisterReceiver(it) } }
         apkReceiver = null
@@ -301,7 +360,8 @@ private fun CodeBihinApp(
     onRequestPermissions: (Array<String>) -> Unit = {},
     onMailSupport: () -> Unit,
     onPostLocalNotification: (OwnerNotification) -> Unit,
-    onInstallApkUpdate: (String, String) -> Unit = { _, _ -> }
+    onInstallApkUpdate: (String, String) -> Unit = { _, _ -> },
+    onInstallRelease: ((AppReleaseInfo) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -536,14 +596,28 @@ private fun CodeBihinApp(
         activeReleaseEarly.apkUrl.startsWith("https://") &&
         activeReleaseEarly.apkVersionCode > BuildConfig.VERSION_CODE
     if (mustMandatoryUpdate && !isOwner) {
+        val rel = activeReleaseEarly!!
+        var mandPatch by remember(rel.id) { mutableStateOf<`in`.codebihin.messaging.data.DeltaPatchInfo?>(null) }
+        LaunchedEffect(rel.id, rel.patches) {
+            mandPatch = runCatching { `in`.codebihin.messaging.data.DeltaApkUpdater.findMatchingPatch(context, rel) }.getOrNull()
+        }
+        val deltaNote = if (mandPatch != null) {
+            "⚡ File-Based Patch Ready: ${`in`.codebihin.messaging.data.DeltaApkUpdater.formatBytes(mandPatch!!.patchSizeBytes)} (${String.format("%.0f", mandPatch!!.savedPct)}% smaller than full APK)"
+        } else if (rel.changedFiles.isNotEmpty()) {
+            "${rel.changedFiles.size} file(s) changed • ${rel.unchangedEntriesCount} unchanged"
+        } else ""
         MandatoryUpdateScreen(
             currentVersion = BuildConfig.VERSION_NAME,
             currentCode = BuildConfig.VERSION_CODE,
-            requiredVersion = activeReleaseEarly!!.versionLabel,
-            requiredCode = activeReleaseEarly.apkVersionCode,
-            summary = activeReleaseEarly.changeSummary,
-            changedParts = activeReleaseEarly.changedParts,
-            onUpdateNow = { onInstallApkUpdate(activeReleaseEarly.apkUrl, activeReleaseEarly.versionLabel) },
+            requiredVersion = rel.versionLabel,
+            requiredCode = rel.apkVersionCode,
+            summary = rel.changeSummary,
+            changedParts = rel.changedParts,
+            deltaNote = deltaNote,
+            onUpdateNow = {
+                if (onInstallRelease != null) onInstallRelease(rel)
+                else onInstallApkUpdate(rel.apkUrl, rel.versionLabel)
+            },
             onSignOut = signOutAction
         )
         return
@@ -1006,6 +1080,7 @@ private fun CodeBihinApp(
             notifications = mergedNotifications,
             latestRelease = latestRelease,
             onInstallApkUpdate = onInstallApkUpdate,
+            onInstallRelease = onInstallRelease,
             onBack = { destination = AppDestination.Chats }
         )
 

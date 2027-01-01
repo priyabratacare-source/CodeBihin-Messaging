@@ -36,6 +36,7 @@ fun NotificationsScreen(
     notifications: List<OwnerNotification>,
     latestRelease: AppReleaseInfo? = null,
     onInstallApkUpdate: (String, String) -> Unit = { _, _ -> },
+    onInstallRelease: ((AppReleaseInfo) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -46,6 +47,17 @@ fun NotificationsScreen(
     }
     var dismissedIds by remember(dismissedKey) {
         mutableStateOf(prefs.getStringSet(dismissedKey, emptySet())?.toSet() ?: emptySet())
+    }
+    var matchedPatch by remember(latestRelease?.id) {
+        mutableStateOf<`in`.codebihin.messaging.data.DeltaPatchInfo?>(null)
+    }
+    var showFilesList by remember { mutableStateOf(false) }
+    val updateProgress by `in`.codebihin.messaging.data.DeltaApkUpdater.progressFlow.collectAsState()
+
+    LaunchedEffect(latestRelease?.id, latestRelease?.patches) {
+        matchedPatch = if (latestRelease != null && latestRelease.apkVersionCode > BuildConfig.VERSION_CODE) {
+            runCatching { `in`.codebihin.messaging.data.DeltaApkUpdater.findMatchingPatch(context, latestRelease) }.getOrNull()
+        } else null
     }
 
     fun markRead(ids: Collection<String>) {
@@ -97,10 +109,16 @@ fun NotificationsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Live OTA Update / In-Place APK Upgrade Status Card
+            // Live OTA Update / Smart File-Based Delta APK Upgrade Card
             if (latestRelease != null) {
                 val hasNewerApk = latestRelease.apkUrl.startsWith("https://") &&
                     latestRelease.apkVersionCode > BuildConfig.VERSION_CODE
+                val fullSizeStr = if (latestRelease.fileSizeBytes > 0L) {
+                    `in`.codebihin.messaging.data.DeltaApkUpdater.formatBytes(latestRelease.fileSizeBytes)
+                } else ""
+                val patchSizeStr = matchedPatch?.let {
+                    `in`.codebihin.messaging.data.DeltaApkUpdater.formatBytes(it.patchSizeBytes)
+                }
                 item(key = "ota_release_card") {
                     Surface(
                         color = if (hasNewerApk) Color(0xFF062124) else Color(0xFFF0FDFA),
@@ -122,13 +140,20 @@ fun NotificationsScreen(
                                 )
                                 Text(
                                     text = if (hasNewerApk) {
-                                        "Update Ready: ${latestRelease.versionLabel}"
+                                        "Update Available: ${latestRelease.versionLabel}"
                                     } else {
-                                        "Live Update Active: ${latestRelease.versionLabel}"
+                                        "Up to Date • v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (hasNewerApk) Color.White else Color(0xFF0B4447)
+                                )
+                            }
+                            if (hasNewerApk) {
+                                Text(
+                                    text = "Installed: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  →  New: ${latestRelease.versionLabel} (${latestRelease.apkVersionCode})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFCBD5E1)
                                 )
                             }
                             Text(
@@ -138,6 +163,48 @@ fun NotificationsScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (hasNewerApk) Color(0xFF99F6E4) else Color(0xFF0F766E)
                             )
+                            if (hasNewerApk && (matchedPatch != null || latestRelease.changedFiles.isNotEmpty())) {
+                                Surface(
+                                    color = Color(0xFF0B4447),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        if (matchedPatch != null) {
+                                            Text(
+                                                "⚡ File-Based Delta Patch Ready: $patchSizeStr" +
+                                                    (if (fullSizeStr.isNotBlank()) " vs $fullSizeStr full" else "") +
+                                                    " (${String.format("%.0f", matchedPatch!!.savedPct)}% saved!)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFDE047)
+                                            )
+                                        }
+                                        if (latestRelease.totalEntriesCount > 0) {
+                                            Text(
+                                                "${latestRelease.changedFiles.size} file(s) changed • ${latestRelease.unchangedEntriesCount} unchanged kept directly on your phone",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFCCFBF1)
+                                            )
+                                        }
+                                        if (latestRelease.changedFiles.isNotEmpty()) {
+                                            Text(
+                                                if (showFilesList) "Hide changed files ▲" else "Inspect changed files ▼",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF5EEAD4),
+                                                modifier = Modifier.clickable { showFilesList = !showFilesList }.padding(top = 2.dp)
+                                            )
+                                            if (showFilesList) {
+                                                Text(
+                                                    latestRelease.changedFiles.take(12).joinToString("\n") { "• $it" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFFE2E8F0)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (latestRelease.changeSummary.isNotBlank()) {
                                 Text(
                                     text = latestRelease.changeSummary,
@@ -147,17 +214,37 @@ fun NotificationsScreen(
                             }
                             Text(
                                 text = if (hasNewerApk) {
-                                    "Upgrade in place without uninstalling — all chats & login stay safe."
+                                    if (matchedPatch != null) "Only changed bytes download, then merge with your installed app + SHA-256 check. Chats stay safe."
+                                    else "Upgrade in place without uninstalling — all chats & login stay safe."
                                 } else {
-                                    "Applied live over the internet — no uninstall or reinstall needed."
+                                    "Live config & UI updates apply automatically over internet without reinstalling."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (hasNewerApk) Color(0xFF94A3B8) else CodeBihinColors.TextSecondary
                             )
+                            if (updateProgress.active || updateProgress.stage.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { (updateProgress.percent / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                                    color = Color(0xFF19B5AF),
+                                    trackColor = Color(0xFF1E3A3D)
+                                )
+                                Text(
+                                    "${updateProgress.stage} ${if (updateProgress.percent > 0) "${updateProgress.percent}%" else ""}" +
+                                        if (updateProgress.detail.isNotBlank()) " • ${updateProgress.detail}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF5EEAD4)
+                                )
+                            }
                             if (hasNewerApk) {
                                 Spacer(Modifier.height(4.dp))
                                 Button(
-                                    onClick = { onInstallApkUpdate(latestRelease.apkUrl, latestRelease.versionLabel) },
+                                    onClick = {
+                                        if (onInstallRelease != null) onInstallRelease(latestRelease)
+                                        else onInstallApkUpdate(latestRelease.apkUrl, latestRelease.versionLabel)
+                                    },
+                                    enabled = !updateProgress.active,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFF19B5AF),
                                         contentColor = Color(0xFF052023)
@@ -165,7 +252,25 @@ fun NotificationsScreen(
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Download & Update (Keep All Chats)", fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (matchedPatch != null) "Update Changed Files ($patchSizeStr)"
+                                        else if (fullSizeStr.isNotBlank()) "Download & Update ($fullSizeStr)"
+                                        else "Download & Update (Keep All Chats)",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (matchedPatch != null && !updateProgress.active) {
+                                    TextButton(
+                                        onClick = { onInstallApkUpdate(latestRelease.apkUrl, latestRelease.versionLabel) },
+                                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                                        contentPadding = PaddingValues(vertical = 2.dp, horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            "Download Full APK instead${if (fullSizeStr.isNotBlank()) " ($fullSizeStr)" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF94A3B8)
+                                        )
+                                    }
                                 }
                             }
                         }
