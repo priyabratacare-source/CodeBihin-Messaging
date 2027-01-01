@@ -183,7 +183,12 @@ fun ContactsScreen(
                             AvatarCircle(name = user.displayName, size = 46.dp, online = user.online)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(user.displayName, style = MaterialTheme.typography.titleMedium)
+                                `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                                    name = user.displayName,
+                                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = user.uid),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    badgeSize = 15.dp
+                                )
                                 Text(
                                     "Tap to start conversation",
                                     style = MaterialTheme.typography.bodySmall,

@@ -1,13 +1,18 @@
 package `in`.codebihin.messaging.ui.screens
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -15,19 +20,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.google.firebase.firestore.FirebaseFirestore
 import `in`.codebihin.messaging.data.*
 import `in`.codebihin.messaging.ui.components.EmptyPlaceholder
+import `in`.codebihin.messaging.ui.components.OwnerIdentity
+import `in`.codebihin.messaging.ui.components.OwnerNameWithBadge
 import `in`.codebihin.messaging.ui.components.SimpleBackTopBar
 import `in`.codebihin.messaging.ui.components.formatTimestamp
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.*
 
 private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -41,10 +52,96 @@ private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double):
 private fun formatDist(km: Double): String =
     if (km < 1.0) "${(km * 1000).roundToInt()} m" else String.format("%.2f km", km)
 
+private data class TrackedMapUser(
+    val uid: String,
+    val name: String,
+    val lat: Double?,
+    val lon: Double?,
+    val updatedAtMs: Long,
+    val source: String,
+    val isSharedRule: Boolean
+)
+
+private val LEAFLET_MAP_HTML = """
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#e2e8f0;font-family:sans-serif;}
+  .cb-dot-blue{width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 5px rgba(37,99,235,0.28),0 2px 6px rgba(0,0,0,0.3);}
+  .cb-dot-red{width:18px;height:18px;border-radius:50%;background:#dc2626;border:3px solid #fff;box-shadow:0 0 0 5px rgba(220,38,38,0.26),0 2px 6px rgba(0,0,0,0.3);}
+  .leaflet-popup-content{font-size:12.5px;line-height:1.35;}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  var map, layer, meMarker, markersByUid = {}, fittedOnce = false;
+  function init(){
+    if (!window.L) {
+      document.getElementById('map').innerHTML = '<div style="padding:18px;text-align:center;color:#475569;font-size:13px">Map tiles unavailable offline — live distance cards below still work.</div>';
+      return;
+    }
+    map = L.map('map', { zoomControl: true }).setView([22.57, 88.36], 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OSM' }).addTo(map);
+    layer = L.layerGroup().addTo(map);
+  }
+  init();
+  function esc(s){ return String(s||'').replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  window.cbUpdateMap = function(meJson, usersJson, forceFit){
+    if (!map || !window.L) return;
+    var me = meJson ? JSON.parse(meJson) : null;
+    var users = usersJson ? JSON.parse(usersJson) : [];
+    layer.clearLayers();
+    markersByUid = {};
+    var bounds = [];
+    if (me && typeof me.lat === 'number' && typeof me.lon === 'number') {
+      var blueIcon = L.divIcon({ className: '', html: '<div class="cb-dot-blue"></div>', iconSize: [24,24], iconAnchor: [12,12] });
+      meMarker = L.marker([me.lat, me.lon], { icon: blueIcon }).addTo(layer).bindPopup('<b style="color:#2563eb">● My Location (You)</b><br/>' + me.lat.toFixed(5) + ', ' + me.lon.toFixed(5));
+      bounds.push([me.lat, me.lon]);
+    }
+    users.forEach(function(u){
+      if (typeof u.lat !== 'number' || typeof u.lon !== 'number') return;
+      var redIcon = L.divIcon({ className: '', html: '<div class="cb-dot-red"></div>', iconSize: [24,24], iconAnchor: [12,12] });
+      var badge = u.isOwner ? ' <span style="color:#1d9bf0">✓</span>' : '';
+      var distHtml = u.dist ? '<br/><b>' + esc(u.dist) + ' away</b>' : '';
+      var m = L.marker([u.lat, u.lon], { icon: redIcon }).addTo(layer).bindPopup('<b style="color:#dc2626">● ' + esc(u.name) + badge + '</b>' + distHtml + '<br/>' + u.lat.toFixed(5) + ', ' + u.lon.toFixed(5));
+      markersByUid[u.uid] = m;
+      bounds.push([u.lat, u.lon]);
+    });
+    if (bounds.length && (!fittedOnce || forceFit)) {
+      try { map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 }); fittedOnce = true; } catch(e){}
+    }
+  };
+  window.cbFocusUser = function(uid, lat, lon){
+    if (!map) return;
+    map.flyTo([lat, lon], 15, { duration: 0.6 });
+    setTimeout(function(){ if (markersByUid[uid]) markersByUid[uid].openPopup(); }, 350);
+  };
+  window.cbFocusMe = function(lat, lon){
+    if (!map) return;
+    map.flyTo([lat, lon], 15, { duration: 0.6 });
+    setTimeout(function(){ if (meMarker) meMarker.openPopup(); }, 350);
+  };
+</script>
+</body>
+</html>
+""".trimIndent()
+
 /**
- * Displays live user locations shared with the current user (or ALL users) by the Owner,
- * including real-time Haversine distance from this device's own GPS fix.
+ * In-app interactive Live Map showing:
+ *  - Blue marker (#2563EB): My Location (this phone's live GPS fix)
+ *  - Red marker (#DC2626): Tracked / Shared user locations
+ *
+ * Owner login rule: When `isOwner == true`, ALWAYS shows ALL users' live locations
+ * (with optional toggle between "All Users" and "Shared Only").
+ * Regular users see only locations shared with ALL or specifically with their UID.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SharedLocationsScreen(
     myUid: String,
@@ -57,6 +154,9 @@ fun SharedLocationsScreen(
     var myLat by remember { mutableStateOf<Double?>(null) }
     var myLon by remember { mutableStateOf<Double?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var ownerShowAll by remember { mutableStateOf(true) } // Owner ALWAYS defaults to ALL users!
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var mapReady by remember { mutableStateOf(false) }
 
     LaunchedEffect(myUid, isOwner) {
         while (true) {
@@ -70,11 +170,11 @@ fun SharedLocationsScreen(
                 locs = OwnerUpdatesApi.fetchAllActiveLocations()
             }
             loading = false
-            delay(10_000L)
+            delay(8_000L)
         }
     }
 
-    // Map subjectUid -> newest live_location (prefer internal_map)
+    // Best live location per user (prefer internal_map)
     val bestLocByUid = remember(locs) {
         val map = mutableMapOf<String, SupabaseHelper.LiveLocationPoint>()
         locs.forEach { p ->
@@ -88,69 +188,236 @@ fun SharedLocationsScreen(
         map
     }
 
-    Scaffold(
-        containerColor = Color.White,
-        topBar = { SimpleBackTopBar("Live Shared Locations", "Auto-refreshes every 10s", onBack = onBack) }
-    ) { padding ->
-        if (loading) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else if (rules.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                EmptyPlaceholder(
-                    icon = Icons.Filled.LocationOn,
-                    title = "No shared locations yet",
-                    subtitle = "When the Owner shares a user's live location with you or everyone, it appears here with live distance."
+    val trackedUsers = remember(rules, bestLocByUid, isOwner, ownerShowAll, myUid) {
+        val out = LinkedHashMap<String, TrackedMapUser>()
+        // Shared rules first
+        rules.forEach { r ->
+            val pt = bestLocByUid[r.subjectUid]
+            if (r.subjectUid != myUid) {
+                out[r.subjectUid] = TrackedMapUser(
+                    uid = r.subjectUid,
+                    name = r.subjectName.ifBlank { pt?.displayName ?: r.subjectUid },
+                    lat = pt?.latitude,
+                    lon = pt?.longitude,
+                    updatedAtMs = pt?.updatedAtMs ?: 0L,
+                    source = if (pt?.roomId == "internal_map") "Shared • GPS" else "Shared",
+                    isSharedRule = true
                 )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        }
+        // If Owner is logged in & All Users mode is active, ALWAYS include ALL active users on the map!
+        if (isOwner && ownerShowAll) {
+            bestLocByUid.values.forEach { pt ->
+                if (pt.userId != myUid && !out.containsKey(pt.userId)) {
+                    out[pt.userId] = TrackedMapUser(
+                        uid = pt.userId,
+                        name = pt.displayName.ifBlank { pt.userId },
+                        lat = pt.latitude,
+                        lon = pt.longitude,
+                        updatedAtMs = pt.updatedAtMs,
+                        source = if (pt.roomId == "internal_map") "Owner Live Track" else "Chat Pin",
+                        isSharedRule = false
+                    )
+                }
+            }
+        }
+        out.values.toList()
+    }
+
+    fun pushToMap(forceFit: Boolean = false) {
+        val wv = webViewRef ?: return
+        if (!mapReady) return
+        val meJson = if (myLat != null && myLon != null) {
+            JSONObject().put("lat", myLat).put("lon", myLon).toString()
+        } else "null"
+        val arr = JSONArray()
+        trackedUsers.forEach { u ->
+            if (u.lat != null && u.lon != null) {
+                val dist = if (myLat != null && myLon != null) {
+                    formatDist(haversineKm(myLat!!, myLon!!, u.lat, u.lon))
+                } else ""
+                arr.put(
+                    JSONObject()
+                        .put("uid", u.uid)
+                        .put("name", u.name)
+                        .put("lat", u.lat)
+                        .put("lon", u.lon)
+                        .put("dist", dist)
+                        .put("isOwner", OwnerIdentity.isOwner(uid = u.uid))
+                )
+            }
+        }
+        val meEsc = JSONObject.quote(meJson)
+        val usersEsc = JSONObject.quote(arr.toString())
+        wv.evaluateJavascript("window.cbUpdateMap($meEsc, $usersEsc, $forceFit);", null)
+    }
+
+    LaunchedEffect(mapReady, myLat, myLon, trackedUsers) {
+        if (mapReady) pushToMap(false)
+    }
+
+    Scaffold(
+        containerColor = Color.White,
+        topBar = {
+            SimpleBackTopBar(
+                title = if (isOwner && ownerShowAll) "Live User Map (Owner)" else "Live Shared Locations",
+                subtitle = "Blue = You • Red = Tracked Users",
+                onBack = onBack,
+                actions = {
+                    if (myLat != null && myLon != null) {
+                        IconButton(onClick = {
+                            webViewRef?.evaluateJavascript("window.cbFocusMe($myLat, $myLon);", null)
+                        }) {
+                            Icon(Icons.Filled.MyLocation, "Center on me", tint = Color(0xFF2563EB))
+                        }
+                    }
+                    IconButton(onClick = { pushToMap(true) }) {
+                        Icon(Icons.Filled.ZoomOutMap, "Fit all markers", tint = Color(0xFF0B4447))
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            // Legend + Owner filter bar
+            Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF2563EB)))
+                            Text("My Location", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF1E40AF))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                            Text("Tracked (${trackedUsers.count { it.lat != null }})", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF991B1B))
+                        }
+                    }
+                    if (isOwner) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterChip(
+                                selected = ownerShowAll,
+                                onClick = { ownerShowAll = true },
+                                label = { Text("All", style = MaterialTheme.typography.labelSmall) }
+                            )
+                            FilterChip(
+                                selected = !ownerShowAll,
+                                onClick = { ownerShowAll = false },
+                                label = { Text("Shared", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Embedded Interactive Leaflet Map (Blue = Me, Red = Tracked Users)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(310.dp)
+                    .background(Color(0xFFE2E8F0))
             ) {
-                items(rules, key = { it.id }) { rule ->
-                    val pt = bestLocByUid[rule.subjectUid]
-                    val dist = if (pt != null && myLat != null && myLon != null) {
-                        formatDist(haversineKm(myLat!!, myLon!!, pt.latitude, pt.longitude))
-                    } else null
-                    Surface(
-                        color = Color(0xFFF0FDFA),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                Text(rule.subjectName.ifBlank { rule.subjectUid }, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                if (dist != null) {
-                                    Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(999.dp)) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = true
+                            webChromeClient = WebChromeClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    mapReady = true
+                                }
+                            }
+                            loadDataWithBaseURL("https://unpkg.com", LEAFLET_MAP_HTML, "text/html", "UTF-8", null)
+                            webViewRef = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Tracked / Shared Users list below map
+            if (loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            } else if (trackedUsers.isEmpty()) {
+                Box(Modifier.fillMaxSize()) {
+                    EmptyPlaceholder(
+                        icon = Icons.Filled.LocationOn,
+                        title = if (isOwner) "No active user GPS pings yet" else "No shared locations yet",
+                        subtitle = if (isOwner) "Users appear here automatically as red pins once they share GPS." else "When the Owner shares a user's live location with you or everyone, it appears on the map above in red."
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(trackedUsers, key = { it.uid }) { u ->
+                        val dist = if (u.lat != null && u.lon != null && myLat != null && myLon != null) {
+                            formatDist(haversineKm(myLat!!, myLon!!, u.lat, u.lon))
+                        } else null
+                        Surface(
+                            color = Color(0xFFFEF2F2),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = u.lat != null && u.lon != null) {
+                                    webViewRef?.evaluateJavascript("window.cbFocusUser(${JSONObject.quote(u.uid)}, ${u.lat}, ${u.lon});", null)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Box(Modifier.size(12.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        OwnerNameWithBadge(
+                                            name = u.name,
+                                            showBadge = OwnerIdentity.isOwner(uid = u.uid),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                         Text(
-                                            "$dist away",
-                                            color = Color(0xFF5EEAD4),
+                                            if (u.lat != null && u.lon != null)
+                                                "${u.source} • ${String.format("%.4f", u.lat)}, ${String.format("%.4f", u.lon)} • ${formatTimestamp(u.updatedAtMs)}"
+                                            else "Waiting for live GPS ping…",
                                             style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            color = CodeBihinColors.TextSecondary
                                         )
                                     }
                                 }
-                            }
-                            if (pt != null) {
-                                Text(
-                                    "${String.format("%.5f", pt.latitude)}, ${String.format("%.5f", pt.longitude)} • ${formatTimestamp(pt.updatedAtMs)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = CodeBihinColors.TextSecondary
-                                )
-                                TextButton(
-                                    onClick = {
-                                        val url = "https://maps.google.com/?q=${pt.latitude},${pt.longitude}"
-                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                    },
-                                    contentPadding = PaddingValues(0.dp)
-                                ) {
-                                    Icon(Icons.Filled.Map, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Open in Google Maps")
+                                Column(horizontalAlignment = Alignment.End) {
+                                    if (dist != null) {
+                                        Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(999.dp)) {
+                                            Text(
+                                                dist,
+                                                color = Color(0xFF5EEAD4),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (u.lat != null && u.lon != null) {
+                                        TextButton(
+                                            onClick = {
+                                                val url = "https://maps.google.com/?q=${u.lat},${u.lon}"
+                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Maps ↗", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
                                 }
-                            } else {
-                                Text("Waiting for user's live GPS ping…", style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
                             }
                         }
                     }
@@ -163,12 +430,13 @@ fun SharedLocationsScreen(
 /**
  * In-app Owner Control Panel (ONLY shown to verified Owner account).
  * Supports Maintenance Mode, Live Flags, User Block/Suspend/Reactivate,
- * Live Location Sharing setup, and Global Notification cleanup.
+ * Live Location Sharing setup, Quick Map Tracking, and Global Notification cleanup.
  */
 @Composable
 fun OwnerControlScreen(
     ownerUid: String,
     settings: SystemSettings,
+    onOpenLiveMap: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -257,6 +525,14 @@ fun OwnerControlScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0B4447))
                     ) { Text("Save & Sync Live Settings") }
+                    OutlinedButton(
+                        onClick = onOpenLiveMap,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Map, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Live Map (Track All Users)")
+                    }
                 }
 
                 1 -> Column(Modifier.fillMaxSize().padding(12.dp)) {
@@ -279,7 +555,11 @@ fun OwnerControlScreen(
                             val st = (u["accountStatus"] as? String).orEmpty().ifBlank { "APPROVED" }
                             Surface(color = Color(0xFFF8FAFC), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("$name • $st", fontWeight = FontWeight.Bold)
+                                    OwnerNameWithBadge(
+                                        name = "$name • $st",
+                                        showBadge = OwnerIdentity.isOwner(uid = uid, email = u["email"] as? String),
+                                        fontWeight = FontWeight.Bold
+                                    )
                                     Text((u["email"] as? String).orEmpty(), style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(onClick = {
@@ -320,6 +600,17 @@ fun OwnerControlScreen(
                 }
 
                 2 -> LazyColumn(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item {
+                        Button(
+                            onClick = onOpenLiveMap,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0B4447))
+                        ) {
+                            Icon(Icons.Filled.Map, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Track All Users on Live Map")
+                        }
+                    }
                     item {
                         if (users.isNotEmpty()) {
                             val sub = users.getOrElse(shareSubjectIdx) { users.first() }

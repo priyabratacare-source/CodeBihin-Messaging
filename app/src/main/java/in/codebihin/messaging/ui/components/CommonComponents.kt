@@ -21,10 +21,70 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/**
+ * Visual-only helper for rendering the verified badge beside the authorized CodeBihin Owner's name.
+ * Never use this alone to grant privileged actions — always enforce owner custom claims on backend/actions.
+ */
+object OwnerIdentity {
+    const val OWNER_UID = "hSh58t8r50XwkEpqyYxkMtYQdux2"
+    const val OWNER_EMAIL = "priyabratapatra2007@gmail.com"
+
+    fun isOwner(uid: String? = null, email: String? = null, role: String? = null): Boolean {
+        if (!uid.isNullOrBlank() && uid == OWNER_UID) return true
+        if (!role.isNullOrBlank() && role.equals("owner", ignoreCase = true)) return true
+        if (!email.isNullOrBlank() && email.equals(OWNER_EMAIL, ignoreCase = true)) return true
+        return false
+    }
+}
+
+@Composable
+fun OwnerVerifiedBadge(size: Dp = 16.dp, modifier: Modifier = Modifier) {
+    Icon(
+        imageVector = Icons.Filled.Verified,
+        contentDescription = "Verified CodeBihin Owner",
+        tint = Color(0xFF1D9BF0),
+        modifier = modifier.size(size)
+    )
+}
+
+@Composable
+fun OwnerNameWithBadge(
+    name: String,
+    showBadge: Boolean,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.titleMedium,
+    color: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    badgeSize: Dp = 16.dp,
+    maxLines: Int = 1
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = name,
+            style = style,
+            color = color,
+            fontWeight = fontWeight,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (showBadge) {
+            Spacer(Modifier.width(4.dp))
+            OwnerVerifiedBadge(size = badgeSize)
+        }
+    }
+}
 
 @Composable
 fun CodeBihinLogoBadge(size: Dp = 44.dp) {

@@ -168,9 +168,11 @@ fun StatusFeedScreen(
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    if (st.uid == myUid) "My Status" else st.displayName.ifBlank { "User" },
-                                    fontWeight = FontWeight.Bold
+                                `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                                    name = if (st.uid == myUid) "My Status" else st.displayName.ifBlank { "User" },
+                                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = st.uid),
+                                    fontWeight = FontWeight.Bold,
+                                    badgeSize = 15.dp
                                 )
                                 val subtitle = buildString {
                                     if (st.mediaUrl.isNotBlank()) append("📷 ")
@@ -405,7 +407,12 @@ fun StatusFeedScreen(
             onDismissRequest = { viewingStatus = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text(st.displayName.ifBlank { "Status" })
+                    `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                        name = st.displayName.ifBlank { "Status" },
+                        showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = st.uid),
+                        badgeSize = 18.dp,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                     if (st.musicUrl.startsWith("https://")) {
                         IconButton(onClick = {
                             muted = !muted

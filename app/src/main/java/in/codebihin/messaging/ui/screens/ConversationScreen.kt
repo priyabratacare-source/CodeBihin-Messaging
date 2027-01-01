@@ -235,7 +235,12 @@ fun ConversationScreen(
                         AvatarCircle(name = peerName, size = 38.dp, online = peerOnline && !restricted)
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text(peerName, style = MaterialTheme.typography.titleMedium)
+                            `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                                name = peerName,
+                                showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = peerUid),
+                                style = MaterialTheme.typography.titleMedium,
+                                badgeSize = 15.dp
+                            )
                             Text(
                                 subtitle,
                                 style = MaterialTheme.typography.labelSmall,
@@ -250,7 +255,14 @@ fun ConversationScreen(
                         IconButton(onClick = {
                             scope.launch {
                                 runCatching {
-                                    CodeBihinRepository.startCall(peerUid, peerName, myName, isVideo = false)
+                                    `in`.codebihin.messaging.data.CallEngineApi.startCall(
+                                        callerUid = myUid,
+                                        callerName = myName,
+                                        calleeUid = peerUid,
+                                        calleeName = peerName,
+                                        isVideo = false,
+                                        engine = `in`.codebihin.messaging.data.CallEngineApi.ENGINE_RELAY
+                                    )
                                 }.onSuccess { callId -> onStartCall(callId, false) }
                                     .onFailure { errorMsg = it.localizedMessage ?: "Could not start call." }
                             }
@@ -260,7 +272,14 @@ fun ConversationScreen(
                         IconButton(onClick = {
                             scope.launch {
                                 runCatching {
-                                    CodeBihinRepository.startCall(peerUid, peerName, myName, isVideo = true)
+                                    `in`.codebihin.messaging.data.CallEngineApi.startCall(
+                                        callerUid = myUid,
+                                        callerName = myName,
+                                        calleeUid = peerUid,
+                                        calleeName = peerName,
+                                        isVideo = true,
+                                        engine = `in`.codebihin.messaging.data.CallEngineApi.ENGINE_WEBRTC
+                                    )
                                 }.onSuccess { callId -> onStartCall(callId, true) }
                                     .onFailure { errorMsg = it.localizedMessage ?: "Could not start video call." }
                             }

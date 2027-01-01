@@ -93,6 +93,47 @@ object SupabaseHelper {
         }
     }
 
+    /**
+     * Lightweight audio frame uploader for LiveRelayCallEngine (skips Firestore mediaFiles logging).
+     */
+    suspend fun uploadCallAudioBytes(
+        folder: String,
+        fileName: String,
+        bytes: ByteArray
+    ): UploadResult = withContext(Dispatchers.IO) {
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "frame.m4a" }
+        val objectPath = "${folder.trim('/')}/$safeName"
+        val endpoint = "$baseUrl/storage/v1/object/chat-media/$objectPath"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8000
+            readTimeout = 10000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "audio/mp4")
+            setRequestProperty("x-upsert", "true")
+            setFixedLengthStreamingMode(bytes.size)
+        }
+        try {
+            BufferedOutputStream(conn.outputStream).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("Call frame upload HTTP $code")
+            }
+            UploadResult(
+                publicUrl = "$baseUrl/storage/v1/object/public/chat-media/$objectPath",
+                path = objectPath,
+                sizeBytes = bytes.size.toLong()
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun upsertLiveLocation(
         roomId: String,
         userId: String,

@@ -2,7 +2,13 @@ package `in`.codebihin.messaging.ui.screens
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -23,9 +29,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.google.firebase.firestore.FirebaseFirestore
-import `in`.codebihin.messaging.data.CodeBihinRepository
+import `in`.codebihin.messaging.data.CallEngineApi
+import `in`.codebihin.messaging.data.LiveRelayCallEngine
 import `in`.codebihin.messaging.data.WebRtcCallManager
+import `in`.codebihin.messaging.ui.components.OwnerIdentity
+import `in`.codebihin.messaging.ui.components.OwnerVerifiedBadge
 import `in`.codebihin.messaging.ui.components.SimpleBackTopBar
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 import kotlinx.coroutines.delay
@@ -33,14 +41,21 @@ import kotlinx.coroutines.launch
 import org.webrtc.SurfaceViewRenderer
 
 /**
- * 1-to-1 & Group Voice/Video Call UI backed by real WebRTC (`WebRtcCallManager`) + Firestore signaling.
+ * Multi-Engine Voice & Video Call Screen backed by Supabase `call_sessions` (zero Firestore permission failures!).
+ * Engines:
+ *  - RELAY (default for Voice): Hands-free two-way duplex AAC/M4A audio over Supabase (zero NAT/firewall failures!)
+ *  - WEBRTC (default for Video): Fixed native WebRTC with dual renderer isolation, Camera1 fallback, OpenRelay TURN & Supabase signaling
+ *  - HD_ROOM: Free public Jitsi SFU room bridge (meet.ffmuc.net) for multi-party/HD video on any carrier
  */
 @Composable
 fun ActiveCallScreen(
     callId: String,
+    myUid: String,
+    peerUid: String,
     peerName: String,
     isVideo: Boolean,
     isIncoming: Boolean,
+    initialEngine: String = "",
     isOnline: Boolean = true,
     onEndCall: () -> Unit
 ) {
@@ -48,22 +63,40 @@ fun ActiveCallScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("codebihin_call_prefs", Context.MODE_PRIVATE) }
 
+    val defaultVoiceEngine = remember {
+        prefs.getString("default_voice_engine", CallEngineApi.ENGINE_RELAY) ?: CallEngineApi.ENGINE_RELAY
+    }
+    var activeEngine by remember(callId) {
+        mutableStateOf(
+            when {
+                initialEngine.isNotBlank() -> initialEngine
+                isVideo -> CallEngineApi.ENGINE_WEBRTC
+                else -> defaultVoiceEngine
+            }
+        )
+    }
+
     var status by remember { mutableStateOf(if (isIncoming) "RINGING" else "CALLING") }
     var muted by remember { mutableStateOf(prefs.getBoolean("start_muted", false)) }
-    var speakerOn by remember { mutableStateOf(isVideo || prefs.getBoolean("default_speaker", false)) }
+    var speakerOn by remember { mutableStateOf(isVideo || prefs.getBoolean("default_speaker", true)) }
     var cameraOff by remember { mutableStateOf(!isVideo) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var callError by remember { mutableStateOf("") }
     var mediaStateText by remember { mutableStateOf("") }
     var remoteVideoActive by remember { mutableStateOf(false) }
-    var listenerKey by remember { mutableIntStateOf(0) }
     var accepted by remember { mutableStateOf(!isIncoming) }
+    var suggestFallback by remember { mutableStateOf(false) }
+    var roomUrl by remember(callId) { mutableStateOf(CallEngineApi.hdRoomUrl(callId)) }
+    val peerIsOwner = remember(peerUid) { OwnerIdentity.isOwner(uid = peerUid) }
 
-    val requiredPerms = remember(isVideo) {
-        if (isVideo) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-        else arrayOf(Manifest.permission.RECORD_AUDIO)
+    val requiredPerms = remember(isVideo, activeEngine) {
+        if (isVideo && activeEngine == CallEngineApi.ENGINE_WEBRTC) {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        }
     }
-    var permsGranted by remember {
+    var permsGranted by remember(requiredPerms) {
         mutableStateOf(
             requiredPerms.all {
                 ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -73,119 +106,169 @@ fun ActiveCallScreen(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { res ->
-        permsGranted = requiredPerms.all { res[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
-        if (!permsGranted) callError = "Microphone/Camera permission required for call audio & video."
+        permsGranted = requiredPerms.all {
+            res[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!permsGranted) callError = "Microphone / Camera permission is needed for calls."
+        else callError = ""
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(requiredPerms) {
         if (!permsGranted) permLauncher.launch(requiredPerms)
     }
 
-    val rtcManager = remember(callId, permsGranted, accepted) {
-        if (!permsGranted || !accepted) null
+    // Subtle ring vibration on incoming call
+    LaunchedEffect(isIncoming, status, accepted) {
+        if (isIncoming && status == "RINGING" && !accepted && prefs.getBoolean("vibrate_incoming", true)) {
+            runCatching {
+                val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                }
+                while (isIncoming && status == "RINGING" && !accepted) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vib.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(450)
+                    }
+                    delay(1800L)
+                }
+            }
+        }
+    }
+
+    // Engine 1: Live Duplex Relay Audio (Zero-Fail over Supabase HTTPS)
+    val relayEngine = remember(callId, permsGranted, accepted, activeEngine) {
+        if (!permsGranted || !accepted || activeEngine != CallEngineApi.ENGINE_RELAY) null
+        else LiveRelayCallEngine(
+            context = context,
+            callId = callId,
+            myUid = myUid,
+            onStateText = { mediaStateText = it }
+        )
+    }
+    DisposableEffect(relayEngine) {
+        relayEngine?.start(startMuted = muted, defaultSpeaker = speakerOn)
+        onDispose { relayEngine?.release() }
+    }
+
+    // Engine 2: Fixed Native WebRTC (Supabase call_signals + Camera1 fallback + OpenRelay TURN)
+    val rtcManager = remember(callId, permsGranted, accepted, activeEngine) {
+        if (!permsGranted || !accepted || activeEngine != CallEngineApi.ENGINE_WEBRTC) null
         else WebRtcCallManager(
             context = context,
             callId = callId,
+            myUid = myUid,
             isVideo = isVideo,
             isCaller = !isIncoming,
             onStateText = { mediaStateText = it },
-            onRemoteVideoReady = { remoteVideoActive = true }
+            onRemoteVideoReady = { remoteVideoActive = true },
+            onIceFailed = {
+                suggestFallback = true
+                if (!isVideo) {
+                    // Automatically fall back to Live Relay for voice calls!
+                    activeEngine = CallEngineApi.ENGINE_RELAY
+                    callError = "Switched to Live Relay audio for stronger signal."
+                }
+            }
         )
     }
-
     DisposableEffect(rtcManager) {
         rtcManager?.start(startMuted = muted, speakerOn = speakerOn)
         onDispose { rtcManager?.release() }
     }
 
-    // Resilient isolated signaling listener — exchanges SDP offer/answer & call status
-    DisposableEffect(callId, listenerKey, rtcManager) {
-        val reg = FirebaseFirestore.getInstance().collection("calls").document(callId)
-            .addSnapshotListener { snap, err ->
-                if (err != null) {
-                    callError = if (!isOnline) "Network lost — reconnecting…" else "Call sync interrupted. Tap Retry."
-                    return@addSnapshotListener
-                }
-                callError = ""
-                val remoteStatus = snap?.getString("status") ?: return@addSnapshotListener
-                status = remoteStatus
-                if (remoteStatus == "ENDED" || remoteStatus == "REJECTED") {
-                    onEndCall()
-                    return@addSnapshotListener
-                }
-                if (rtcManager != null) {
-                    if (isIncoming) {
-                        val offer = snap.get("offer") as? Map<*, *>
-                        val oType = offer?.get("type") as? String
-                        val oSdp = offer?.get("sdp") as? String
-                        if (!oType.isNullOrBlank() && !oSdp.isNullOrBlank()) {
-                            rtcManager.onRemoteOfferReceived(oType, oSdp)
-                        }
-                    } else {
-                        val ans = snap.get("answer") as? Map<*, *>
-                        val aType = ans?.get("type") as? String
-                        val aSdp = ans?.get("sdp") as? String
-                        if (!aType.isNullOrBlank() && !aSdp.isNullOrBlank()) {
-                            rtcManager.onRemoteAnswerReceived(aType, aSdp)
-                        }
-                    }
-                }
+    // Suggest fallback if WebRTC hasn't connected after 9s
+    LaunchedEffect(activeEngine, accepted, mediaStateText) {
+        if (accepted && activeEngine == CallEngineApi.ENGINE_WEBRTC && !mediaStateText.contains("Connected", ignoreCase = true)) {
+            delay(9000L)
+            if (activeEngine == CallEngineApi.ENGINE_WEBRTC && !mediaStateText.contains("Connected", ignoreCase = true)) {
+                suggestFallback = true
             }
-        onDispose { runCatching { reg.remove() } }
-    }
-
-    LaunchedEffect(isOnline) {
-        if (isOnline && callError.isNotBlank()) {
-            listenerKey++
+        } else {
+            suggestFallback = false
         }
     }
 
-    LaunchedEffect(status) {
-        if (status == "CONNECTED") {
+    // Poll Supabase call_sessions status every 1.4s (zero Firestore permission errors!)
+    LaunchedEffect(callId) {
+        while (true) {
+            runCatching {
+                val sess = CallEngineApi.fetchSession(callId)
+                if (sess != null) {
+                    if (sess.roomUrl.isNotBlank()) roomUrl = sess.roomUrl
+                    if (sess.status == "ENDED" || sess.status == "REJECTED") {
+                        onEndCall()
+                        return@LaunchedEffect
+                    }
+                    if (sess.status == "CONNECTED" || !isIncoming) {
+                        if (sess.status == "CONNECTED") status = "CONNECTED"
+                    }
+                    if (sess.status == "RINGING" && !isIncoming) status = "RINGING"
+                    // Allow peer to switch engine mid-call smoothly for voice calls
+                    if (!isVideo && accepted && sess.engine in setOf(CallEngineApi.ENGINE_RELAY, CallEngineApi.ENGINE_WEBRTC) && sess.engine != activeEngine) {
+                        activeEngine = sess.engine
+                    }
+                }
+            }
+            delay(1400L)
+        }
+    }
+
+    LaunchedEffect(status, accepted) {
+        if (accepted && (status == "CONNECTED" || activeEngine == CallEngineApi.ENGINE_RELAY)) {
             while (true) {
-                delay(1000)
+                delay(1000L)
                 elapsedSec++
             }
         }
     }
 
-    val timerText = remember(elapsedSec) {
-        "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+    val timerText = remember(elapsedSec) { "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60) }
+
+    fun openHdVideoRoom() {
+        runCatching {
+            scope.launch { runCatching { CallEngineApi.updateCallStatus(callId, "CONNECTED", CallEngineApi.ENGINE_HD_ROOM) } }
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(roomUrl)))
+        }.onFailure {
+            callError = "No browser found to open HD Video Room."
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(Color(0xFF0B4447), Color(0xFF062527)))
-            )
+            .background(Brush.verticalGradient(listOf(Color(0xFF0B4447), Color(0xFF062527))))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Full-screen remote WebRTC video when active
-        if (isVideo && rtcManager != null) {
+        // Full-screen remote WebRTC video (separate attachRemoteRenderer never wipes local!)
+        if (isVideo && rtcManager != null && activeEngine == CallEngineApi.ENGINE_WEBRTC) {
             AndroidView(
                 factory = { ctx ->
                     SurfaceViewRenderer(ctx).also { remoteView ->
-                        rtcManager.attachRenderers(null, remoteView)
+                        rtcManager.attachRemoteRenderer(remoteView)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Corner PiP local camera preview
-        if (isVideo && rtcManager != null && !cameraOff) {
+        // Corner PiP local camera preview (separate attachLocalRenderer never wipes remote!)
+        if (isVideo && rtcManager != null && activeEngine == CallEngineApi.ENGINE_WEBRTC && !cameraOff) {
             AndroidView(
                 factory = { ctx ->
                     SurfaceViewRenderer(ctx).also { localView ->
                         localView.setZOrderMediaOverlay(true)
-                        rtcManager.attachRenderers(localView, null)
+                        rtcManager.attachLocalRenderer(localView)
                     }
                 },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 72.dp, end = 16.dp)
+                    .padding(top = 86.dp, end = 16.dp)
                     .size(width = 104.dp, height = 148.dp)
                     .clip(RoundedCornerShape(16.dp))
             )
@@ -194,25 +277,49 @@ fun ActiveCallScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(14.dp))
-                Surface(
-                    color = Color.Black.copy(alpha = 0.35f),
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        if (isVideo) "VIDEO CALL • WebRTC" else "VOICE CALL • WebRTC",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF99F6E4),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                Spacer(Modifier.height(6.dp))
+                // Engine Switcher Pills (allows instant switching if network blocks WebRTC!)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = activeEngine == CallEngineApi.ENGINE_RELAY,
+                        onClick = {
+                            activeEngine = CallEngineApi.ENGINE_RELAY
+                            suggestFallback = false
+                            scope.launch { runCatching { CallEngineApi.updateCallStatus(callId, if (accepted) "CONNECTED" else status, CallEngineApi.ENGINE_RELAY) } }
+                        },
+                        label = { Text("Live Relay", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFF19B5AF),
+                            selectedLabelColor = Color(0xFF042224),
+                            labelColor = Color.White
+                        )
+                    )
+                    FilterChip(
+                        selected = activeEngine == CallEngineApi.ENGINE_WEBRTC,
+                        onClick = {
+                            activeEngine = CallEngineApi.ENGINE_WEBRTC
+                            scope.launch { runCatching { CallEngineApi.updateCallStatus(callId, if (accepted) "CONNECTED" else status, CallEngineApi.ENGINE_WEBRTC) } }
+                        },
+                        label = { Text("WebRTC", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFF19B5AF),
+                            selectedLabelColor = Color(0xFF042224),
+                            labelColor = Color.White
+                        )
+                    )
+                    AssistChip(
+                        onClick = { openHdVideoRoom() },
+                        label = { Text("HD Room ↗", style = MaterialTheme.typography.labelSmall, color = Color(0xFF99F6E4)) }
                     )
                 }
+
                 if (!isOnline || callError.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Surface(color = Color(0xFF7F1D1D).copy(alpha = 0.85f), shape = RoundedCornerShape(12.dp)) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -220,30 +327,50 @@ fun ActiveCallScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                if (!isOnline) "Offline — auto-reconnecting…" else callError,
+                                if (!isOnline) "Offline — reconnecting…" else callError,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White
                             )
-                            TextButton(
-                                onClick = {
-                                    callError = ""
-                                    if (!permsGranted) permLauncher.launch(requiredPerms) else listenerKey++
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                            ) {
-                                Text("Retry", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.labelSmall)
+                            if (!permsGranted) {
+                                TextButton(
+                                    onClick = { permLauncher.launch(requiredPerms) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Allow", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
                 }
 
-                if (!remoteVideoActive) {
-                    Spacer(Modifier.height(34.dp))
+                if (suggestFallback && activeEngine == CallEngineApi.ENGINE_WEBRTC) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(color = Color(0xFF0F766E), shape = RoundedCornerShape(12.dp)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Slow P2P? Switch:", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            TextButton(
+                                onClick = { activeEngine = CallEngineApi.ENGINE_RELAY; suggestFallback = false },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) { Text("Live Relay", color = Color(0xFFFEF08A), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
+                            TextButton(
+                                onClick = { openHdVideoRoom() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) { Text("HD Room ↗", color = Color(0xFF99F6E4), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
+                }
+
+                if (!remoteVideoActive || activeEngine != CallEngineApi.ENGINE_WEBRTC) {
+                    Spacer(Modifier.height(28.dp))
                     Box(
                         modifier = Modifier
                             .size(112.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF19B5AF).copy(alpha = 0.25f)),
+                            .background(Color(0xFF19B5AF).copy(alpha = 0.28f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -254,58 +381,65 @@ fun ActiveCallScreen(
                         )
                     }
                 } else {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                 }
 
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    peerName,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        peerName,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (peerIsOwner) {
+                        Spacer(Modifier.width(6.dp))
+                        OwnerVerifiedBadge(size = 22.dp)
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     when {
                         !isOnline -> "Reconnecting…"
-                        mediaStateText.isNotBlank() && status == "CONNECTED" -> "$mediaStateText • $timerText"
+                        isIncoming && !accepted -> if (isVideo) "Incoming Video Call…" else "Incoming Voice Call…"
+                        activeEngine == CallEngineApi.ENGINE_RELAY && accepted -> "Live Relay Audio • $timerText"
+                        mediaStateText.isNotBlank() && accepted -> "$mediaStateText • $timerText"
                         status == "CONNECTED" -> "Connected • $timerText"
-                        status == "RINGING" -> if (isIncoming) "Incoming call…" else "Ringing…"
-                        status == "CALLING" -> "Calling…"
-                        else -> status
+                        status == "RINGING" -> "Ringing…"
+                        else -> "Calling…"
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.85f)
+                    color = Color.White.copy(alpha = 0.88f)
                 )
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (isIncoming && status == "RINGING" && !accepted) {
+                if (isIncoming && !accepted) {
                     Row(horizontalArrangement = Arrangement.spacedBy(42.dp)) {
                         FloatingActionButton(
                             onClick = {
                                 scope.launch {
-                                    runCatching { CodeBihinRepository.updateCallStatus(callId, "REJECTED") }
+                                    runCatching { CallEngineApi.updateCallStatus(callId, "REJECTED") }
                                     onEndCall()
                                 }
                             },
                             containerColor = CodeBihinColors.DangerRed,
                             contentColor = Color.White,
                             shape = CircleShape,
-                            modifier = Modifier.size(64.dp)
+                            modifier = Modifier.size(66.dp)
                         ) { Icon(Icons.Filled.CallEnd, "Decline") }
                         FloatingActionButton(
                             onClick = {
                                 accepted = true
+                                status = "CONNECTED"
                                 scope.launch {
-                                    runCatching { CodeBihinRepository.updateCallStatus(callId, "CONNECTED") }
-                                        .onFailure { callError = "Offline — reconnect to accept call." }
+                                    runCatching { CallEngineApi.updateCallStatus(callId, "CONNECTED", activeEngine) }
                                 }
                             },
                             containerColor = Color(0xFF10B981),
                             contentColor = Color.White,
                             shape = CircleShape,
-                            modifier = Modifier.size(64.dp)
+                            modifier = Modifier.size(66.dp)
                         ) { Icon(Icons.Filled.Call, "Accept") }
                     }
                 } else {
@@ -322,6 +456,7 @@ fun ActiveCallScreen(
                                 onClick = {
                                     muted = !muted
                                     rtcManager?.setMuted(muted)
+                                    relayEngine?.setMuted(muted)
                                 },
                                 modifier = Modifier
                                     .size(48.dp)
@@ -334,7 +469,7 @@ fun ActiveCallScreen(
                                     tint = if (muted) Color(0xFF0B4447) else Color.White
                                 )
                             }
-                            if (isVideo) {
+                            if (isVideo && activeEngine == CallEngineApi.ENGINE_WEBRTC) {
                                 IconButton(
                                     onClick = {
                                         cameraOff = !cameraOff
@@ -365,6 +500,7 @@ fun ActiveCallScreen(
                                 onClick = {
                                     speakerOn = !speakerOn
                                     rtcManager?.setSpeaker(speakerOn)
+                                    relayEngine?.setSpeaker(speakerOn)
                                 },
                                 modifier = Modifier
                                     .size(48.dp)
@@ -379,11 +515,11 @@ fun ActiveCallScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(18.dp))
                     FloatingActionButton(
                         onClick = {
                             scope.launch {
-                                runCatching { CodeBihinRepository.updateCallStatus(callId, "ENDED") }
+                                runCatching { CallEngineApi.updateCallStatus(callId, "ENDED") }
                                 onEndCall()
                             }
                         },
@@ -393,7 +529,7 @@ fun ActiveCallScreen(
                         modifier = Modifier.size(66.dp)
                     ) { Icon(Icons.Filled.CallEnd, contentDescription = "End Call") }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
@@ -404,15 +540,18 @@ fun CallSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("codebihin_call_prefs", Context.MODE_PRIVATE) }
 
+    var defaultVoiceEngine by remember {
+        mutableStateOf(prefs.getString("default_voice_engine", CallEngineApi.ENGINE_RELAY) ?: CallEngineApi.ENGINE_RELAY)
+    }
     var lowData by remember { mutableStateOf(prefs.getBoolean("low_data", true)) }
     var startMuted by remember { mutableStateOf(prefs.getBoolean("start_muted", false)) }
-    var defaultSpeaker by remember { mutableStateOf(prefs.getBoolean("default_speaker", false)) }
+    var defaultSpeaker by remember { mutableStateOf(prefs.getBoolean("default_speaker", true)) }
     var vibrateIncoming by remember { mutableStateOf(prefs.getBoolean("vibrate_incoming", true)) }
     var showSaved by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = Color.White,
-        topBar = { SimpleBackTopBar(title = "Call Settings", subtitle = "WebRTC & Audio Preferences", onBack = onBack) }
+        topBar = { SimpleBackTopBar(title = "Call Settings", subtitle = "Multi-Engine Calling & Audio", onBack = onBack) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -421,13 +560,26 @@ fun CallSettingsScreen(onBack: () -> Unit) {
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Text("Default Voice Call Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = defaultVoiceEngine == CallEngineApi.ENGINE_RELAY,
+                    onClick = { defaultVoiceEngine = CallEngineApi.ENGINE_RELAY },
+                    label = { Text("Live Relay (Recommended)") }
+                )
+                FilterChip(
+                    selected = defaultVoiceEngine == CallEngineApi.ENGINE_WEBRTC,
+                    onClick = { defaultVoiceEngine = CallEngineApi.ENGINE_WEBRTC },
+                    label = { Text("WebRTC P2P") }
+                )
+            }
             CallSwitch("Low-Data Mode (recommended for 3G/Go)", lowData) { lowData = it }
             CallSwitch("Join calls muted by default", startMuted) { startMuted = it }
             CallSwitch("Default to speakerphone", defaultSpeaker) { defaultSpeaker = it }
             CallSwitch("Vibrate on incoming calls", vibrateIncoming) { vibrateIncoming = it }
             Surface(color = CodeBihinColors.PrimaryBlueLight, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    "Calls use real-time WebRTC audio & video with Firestore signaling (`calls/`).",
+                    "Live Relay sends hands-free duplex audio over HTTPS (works on all networks including Jio/Airtel CGNAT & Infinix Smart 6 HD). Switch to WebRTC or HD Video Room anytime during a call.",
                     style = MaterialTheme.typography.bodySmall,
                     color = CodeBihinColors.PrimaryBlueDark,
                     modifier = Modifier.padding(14.dp)
@@ -439,6 +591,7 @@ fun CallSettingsScreen(onBack: () -> Unit) {
             Button(
                 onClick = {
                     prefs.edit()
+                        .putString("default_voice_engine", defaultVoiceEngine)
                         .putBoolean("low_data", lowData)
                         .putBoolean("start_muted", startMuted)
                         .putBoolean("default_speaker", defaultSpeaker)

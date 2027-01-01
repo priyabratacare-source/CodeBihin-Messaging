@@ -203,6 +203,9 @@ fun MainDashboardScreen(
                         )
                     }
                     Row {
+                        IconButton(onClick = onOpenSharedLocations) {
+                            Icon(Icons.Filled.LocationOn, contentDescription = if (isOwner) "Live User Map" else "Shared Locations", tint = Color.White)
+                        }
                         IconButton(onClick = onOpenWalkieTalkie) {
                             Icon(Icons.Filled.SettingsVoice, contentDescription = "Walkie-Talkie", tint = Color.White)
                         }
@@ -451,11 +454,11 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    item.peerName,
+                `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                    name = item.peerName,
+                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = item.peerUid),
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    badgeSize = 15.dp,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (item.restricted || item.blockedByMe) {

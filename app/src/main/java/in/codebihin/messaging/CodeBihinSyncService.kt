@@ -248,6 +248,31 @@ class CodeBihinSyncService : Service() {
                     if (maxEmg > lastEmgMs) prefs.edit().putLong("last_emergency_ms_$uid", maxEmg).apply()
                 }
 
+                // 3A-3. Incoming Calls via Supabase call_sessions (rings even when app is closed!)
+                runCatching {
+                    val lastCallSeenMs = prefs.getLong("last_incoming_call_ms_$uid", System.currentTimeMillis() - 30_000L)
+                    val incomingCalls = `in`.codebihin.messaging.data.CallEngineApi.fetchIncomingCalls(uid)
+                    var maxCallMs = lastCallSeenMs
+                    incomingCalls.forEach { cs ->
+                        if (cs.createdAtMs > lastCallSeenMs && cs.callerUid != uid) {
+                            postTrayAlert(
+                                channelId = CH_WALKIE,
+                                title = if (cs.isVideo) "📹 Incoming Video Call" else "📞 Incoming Voice Call",
+                                body = "${cs.callerName} is calling you on CodeBihin. Tap to answer!",
+                                route = "CALL",
+                                callId = cs.callId,
+                                peerUid = cs.callerUid,
+                                peerName = cs.callerName,
+                                isVideo = cs.isVideo,
+                                badgeCount = 1,
+                                id = ("call_" + cs.callId).hashCode()
+                            )
+                            if (cs.createdAtMs > maxCallMs) maxCallMs = cs.createdAtMs
+                        }
+                    }
+                    if (maxCallMs > lastCallSeenMs) prefs.edit().putLong("last_incoming_call_ms_$uid", maxCallMs).apply()
+                }
+
                 // 3B. Owner-sent notifications via Supabase (EXACT SAME reliable closed-app logic as Walkie-Talkie!)
                 var notifiedReleaseVersions = emptySet<String>()
                 runCatching {
@@ -396,8 +421,10 @@ class CodeBihinSyncService : Service() {
         body: String,
         route: String,
         convId: String = "",
+        callId: String = "",
         peerUid: String = "",
         peerName: String = "",
+        isVideo: Boolean = false,
         badgeCount: Int = 1,
         id: Int
     ) {
@@ -406,8 +433,10 @@ class CodeBihinSyncService : Service() {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("open_route", route)
             if (convId.isNotBlank()) putExtra("conv_id", convId)
+            if (callId.isNotBlank()) putExtra("call_id", callId)
             if (peerUid.isNotBlank()) putExtra("peer_uid", peerUid)
             if (peerName.isNotBlank()) putExtra("peer_name", peerName)
+            putExtra("is_video", isVideo)
         }
         val pi = PendingIntent.getActivity(
             this,

@@ -184,7 +184,14 @@ fun GroupChatScreen(
                     IconButton(onClick = {
                         scope.launch {
                             runCatching {
-                                CodeBihinRepository.startCall(groupId, groupName, myName, isVideo = false)
+                                `in`.codebihin.messaging.data.CallEngineApi.startCall(
+                                    callerUid = myUid,
+                                    callerName = myName,
+                                    calleeUid = groupId,
+                                    calleeName = groupName,
+                                    isVideo = false,
+                                    engine = `in`.codebihin.messaging.data.CallEngineApi.ENGINE_RELAY
+                                )
                             }.onSuccess { cid -> onStartGroupCall(cid, false) }
                         }
                     }) {
@@ -193,7 +200,14 @@ fun GroupChatScreen(
                     IconButton(onClick = {
                         scope.launch {
                             runCatching {
-                                CodeBihinRepository.startCall(groupId, groupName, myName, isVideo = true)
+                                `in`.codebihin.messaging.data.CallEngineApi.startCall(
+                                    callerUid = myUid,
+                                    callerName = myName,
+                                    calleeUid = groupId,
+                                    calleeName = groupName,
+                                    isVideo = true,
+                                    engine = `in`.codebihin.messaging.data.CallEngineApi.ENGINE_WEBRTC
+                                )
                             }.onSuccess { cid -> onStartGroupCall(cid, true) }
                         }
                     }) {
@@ -693,11 +707,11 @@ fun GroupInfoScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    if (isMe) "${m.displayName.ifBlank { "You" }} (You)" else m.displayName.ifBlank { m.userId },
+                                `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                                    name = if (isMe) "${m.displayName.ifBlank { "You" }} (You)" else m.displayName.ifBlank { m.userId },
+                                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = m.userId),
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    badgeSize = 15.dp
                                 )
                             }
                             Text(
@@ -943,7 +957,13 @@ fun GroupInfoScreen(
                             ) {
                                 AvatarCircle(name = user.displayName, size = 40.dp)
                                 Spacer(Modifier.width(12.dp))
-                                Text(user.displayName, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                                    name = user.displayName,
+                                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = user.uid),
+                                    modifier = Modifier.weight(1f),
+                                    fontWeight = FontWeight.Medium,
+                                    badgeSize = 15.dp
+                                )
                                 Icon(Icons.Filled.AddCircleOutline, null, tint = Color(0xFF0B4447))
                             }
                         }
@@ -956,7 +976,13 @@ fun GroupInfoScreen(
     profilePreviewMember?.let { m ->
         AlertDialog(
             onDismissRequest = { profilePreviewMember = null },
-            title = { Text(m.displayName.ifBlank { "Member Profile" }) },
+            title = {
+                `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                    name = m.displayName.ifBlank { "Member Profile" },
+                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = m.userId),
+                    badgeSize = 18.dp
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Role: ${m.role.raw}")

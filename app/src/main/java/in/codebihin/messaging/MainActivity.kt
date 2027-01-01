@@ -626,6 +626,16 @@ private fun CodeBihinApp(
         when (route) {
             "WALKIE" -> destination = AppDestination.WalkieTalkie
             "NOTIFICATIONS" -> destination = AppDestination.Notifications
+            "LOCATIONS" -> destination = AppDestination.SharedLocations
+            "CALL" -> {
+                val callId = navIntent.getStringExtra("call_id").orEmpty()
+                val pUid = navIntent.getStringExtra("peer_uid").orEmpty()
+                val pName = navIntent.getStringExtra("peer_name").orEmpty().ifBlank { "CodeBihin User" }
+                val isVid = navIntent.getBooleanExtra("is_video", false)
+                if (callId.isNotBlank()) {
+                    destination = AppDestination.ActiveCall(callId, pUid, pName, isVid, isIncoming = true)
+                }
+            }
             "CONVERSATION" -> {
                 val cid = navIntent.getStringExtra("conv_id").orEmpty()
                 val pUid = navIntent.getStringExtra("peer_uid").orEmpty()
@@ -752,6 +762,23 @@ private fun CodeBihinApp(
                 locationStatus = st,
                 locationError = err
             )
+        }
+        // Reliable Supabase incoming call polling (zero Firestore permission failures!)
+        while (true) {
+            runCatching {
+                val calls = `in`.codebihin.messaging.data.CallEngineApi.fetchIncomingCalls(currentProfile.uid)
+                val first = calls.firstOrNull { it.callerUid != currentProfile.uid }
+                if (first != null && destination !is AppDestination.ActiveCall) {
+                    destination = AppDestination.ActiveCall(
+                        callId = first.callId,
+                        peerUid = first.callerUid,
+                        peerName = first.callerName,
+                        isVideo = first.isVideo,
+                        isIncoming = true
+                    )
+                }
+            }
+            delay(2000L)
         }
     }
     LaunchedEffect(currentProfile.uid, effectiveLocationTracking, locTick) {
@@ -1039,6 +1066,8 @@ private fun CodeBihinApp(
         AppDestination.CallSettings -> CallSettingsScreen(onBack = { destination = AppDestination.Settings })
         is AppDestination.ActiveCall -> ActiveCallScreen(
             callId = dest.callId,
+            myUid = currentProfile.uid,
+            peerUid = dest.peerUid,
             peerName = dest.peerName,
             isVideo = dest.isVideo,
             isIncoming = dest.isIncoming,
@@ -1152,6 +1181,7 @@ private fun CodeBihinApp(
             OwnerControlScreen(
                 ownerUid = currentProfile.uid,
                 settings = settings,
+                onOpenLiveMap = { destination = AppDestination.SharedLocations },
                 onBack = { destination = AppDestination.Chats }
             )
         } else {

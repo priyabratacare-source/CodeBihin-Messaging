@@ -129,9 +129,11 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                Text(
-                    profile.displayName.ifBlank { "CodeBihin User" },
-                    style = MaterialTheme.typography.headlineSmall
+                OwnerNameWithBadge(
+                    name = profile.displayName.ifBlank { "CodeBihin User" },
+                    showBadge = isOwner || OwnerIdentity.isOwner(uid = profile.uid, email = profile.email),
+                    style = MaterialTheme.typography.headlineSmall,
+                    badgeSize = 20.dp
                 )
                 Text(
                     profile.email,

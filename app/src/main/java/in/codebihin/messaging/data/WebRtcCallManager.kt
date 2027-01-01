@@ -1,116 +1,171 @@
 package `in`.codebihin.messaging.data
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.webrtc.*
 
 /**
- * Real WebRTC Audio + Video Engine backed by Firestore SDP & ICE signaling (`calls/{callId}`).
- * Compatible with `web-chat.js` WebRTC calls.
+ * Hardened Native WebRTC Audio + Video Engine backed by Supabase `call_signals`.
+ * Fixes:
+ *  - Separate attachLocalRenderer / attachRemoteRenderer (never wipes the other!)
+ *  - Main-thread UI & SurfaceViewRenderer dispatch
+ *  - Camera1Enumerator fallback for Infinix Smart 6 HD / Android Go
+ *  - AudioFocus + MODE_IN_COMMUNICATION + speakerphone routing
+ *  - Free Google STUN + OpenRelay STUN/TURN fallback entries
+ *  - Zero Firestore permission errors (signaling runs over Supabase HTTPS)
  */
 class WebRtcCallManager(
     private val context: Context,
     private val callId: String,
+    private val myUid: String,
     private val isVideo: Boolean,
     private val isCaller: Boolean,
     private val onStateText: (String) -> Unit,
-    private val onRemoteVideoReady: () -> Unit
+    private val onRemoteVideoReady: () -> Unit,
+    private val onIceFailed: () -> Unit = {}
 ) {
-    private val db = FirebaseFirestore.getInstance()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var prevAudioMode: Int = AudioManager.MODE_NORMAL
+    private var focusRequest: AudioFocusRequest? = null
 
     val eglBase: EglBase = EglBase.create()
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var localAudioTrack: AudioTrack? = null
     private var localVideoTrack: VideoTrack? = null
+    private var remoteVideoTrack: VideoTrack? = null
     private var videoCapturer: CameraVideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
-    private var iceListener: ListenerRegistration? = null
+    private var localInited = false
+    private var remoteInited = false
+    private var signalPollJob: Job? = null
     private var remoteSdpSet = false
+    private var released = false
+    private var lastSignalId = 0L
+    private var offerSent = false
     private val pendingIce = mutableListOf<IceCandidate>()
 
-    fun attachRenderers(local: SurfaceViewRenderer?, remote: SurfaceViewRenderer?) {
+    private fun postMain(block: () -> Unit) {
+        if (released) return
+        mainHandler.post { if (!released) block() }
+    }
+
+    fun attachLocalRenderer(local: SurfaceViewRenderer) {
         localRenderer = local
-        remoteRenderer = remote
         runCatching {
-            local?.init(eglBase.eglBaseContext, null)
-            local?.setMirror(true)
-            local?.setEnableHardwareScaler(true)
+            if (!localInited) {
+                local.init(eglBase.eglBaseContext, null)
+                localInited = true
+            }
+            local.setMirror(true)
+            local.setEnableHardwareScaler(true)
             localVideoTrack?.addSink(local)
         }
+    }
+
+    fun attachRemoteRenderer(remote: SurfaceViewRenderer) {
+        remoteRenderer = remote
         runCatching {
-            remote?.init(eglBase.eglBaseContext, null)
-            remote?.setEnableHardwareScaler(true)
+            if (!remoteInited) {
+                remote.init(eglBase.eglBaseContext, null)
+                remoteInited = true
+            }
+            remote.setEnableHardwareScaler(true)
+            remoteVideoTrack?.addSink(remote)
         }
     }
 
     fun start(startMuted: Boolean, speakerOn: Boolean) {
-        runCatching {
-            prevAudioMode = audioManager.mode
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isSpeakerphoneOn = speakerOn
-        }
+        requestAudioFocusSafe(speakerOn)
+        postMain { onStateText("Initializing media…") }
 
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .setEnableInternalTracer(false)
-                .createInitializationOptions()
-        )
-        factory = PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
-            .createPeerConnectionFactory()
+        runCatching {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions()
+            )
+            factory = PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+                .createPeerConnectionFactory()
+        }.onFailure { err ->
+            postMain {
+                onStateText("WebRTC init failed — switch to Live Relay")
+                onIceFailed()
+            }
+            return
+        }
 
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer()
+            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                .setUsername("openrelayproject")
+                .setPassword("openrelayproject")
+                .createIceServer()
         )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            iceCandidatePoolSize = 4
         }
-
-        val outCol = db.collection("calls").document(callId)
-            .collection(if (isCaller) "offerCandidates" else "answerCandidates")
-        val inCol = db.collection("calls").document(callId)
-            .collection(if (isCaller) "answerCandidates" else "offerCandidates")
 
         peerConnection = factory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
                 when (s) {
+                    PeerConnection.IceConnectionState.CHECKING -> postMain { onStateText("Connecting WebRTC…") }
                     PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED -> onStateText("Connected (Audio/Video Live)")
-                    PeerConnection.IceConnectionState.DISCONNECTED -> onStateText("Reconnecting media…")
-                    PeerConnection.IceConnectionState.FAILED -> onStateText("Connection lost — retrying…")
+                    PeerConnection.IceConnectionState.COMPLETED -> postMain { onStateText("WebRTC Connected") }
+                    PeerConnection.IceConnectionState.DISCONNECTED -> postMain { onStateText("Reconnecting media…") }
+                    PeerConnection.IceConnectionState.FAILED -> postMain {
+                        onStateText("P2P blocked by network — tap Live Relay")
+                        onIceFailed()
+                    }
                     else -> Unit
                 }
             }
             override fun onIceConnectionReceivingChange(b: Boolean) {}
             override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidate(cand: IceCandidate?) {
-                if (cand == null) return
-                outCol.add(
-                    mapOf(
-                        "candidate" to cand.sdp,
-                        "sdpMid" to (cand.sdpMid ?: ""),
-                        "sdpMLineIndex" to cand.sdpMLineIndex
-                    )
-                )
+                if (cand == null || released) return
+                ioScope.launch {
+                    runCatching {
+                        val payload = JSONObject().apply {
+                            put("candidate", cand.sdp)
+                            put("sdpMid", cand.sdpMid ?: "")
+                            put("sdpMLineIndex", cand.sdpMLineIndex)
+                        }
+                        CallEngineApi.sendSignal(callId, myUid, "ICE", payload)
+                    }
+                }
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
             override fun onAddStream(stream: MediaStream?) {
-                stream?.videoTracks?.firstOrNull()?.let { vt ->
-                    remoteRenderer?.let { vt.addSink(it) }
-                    onRemoteVideoReady()
-                }
+                val vt = stream?.videoTracks?.firstOrNull() ?: return
+                attachRemoteVideoTrack(vt)
             }
             override fun onRemoveStream(stream: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {}
@@ -118,8 +173,7 @@ class WebRtcCallManager(
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
                 if (track is VideoTrack) {
-                    remoteRenderer?.let { track.addSink(it) }
-                    onRemoteVideoReady()
+                    attachRemoteVideoTrack(track)
                 }
             }
         })
@@ -136,42 +190,91 @@ class WebRtcCallManager(
             peerConnection?.addTrack(this, listOf("ARDAMS"))
         }
 
-        // Video Track
+        // Video Track with Camera2 -> Camera1 fallback for Infinix Smart 6 HD / Android Go
         if (isVideo) {
-            val enumerator = Camera2Enumerator(context)
-            val deviceName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-                ?: enumerator.deviceNames.firstOrNull()
-            if (deviceName != null) {
-                videoCapturer = enumerator.createCapturer(deviceName, null)
+            setupVideoCapturer()
+        }
+
+        // Poll Supabase call_signals for peer SDP OFFER / ANSWER / ICE
+        signalPollJob = ioScope.launch {
+            while (isActive && !released) {
+                runCatching {
+                    val signals = CallEngineApi.fetchSignals(callId, lastSignalId)
+                    signals.forEach { sig ->
+                        if (sig.id > lastSignalId) lastSignalId = sig.id
+                        if (sig.senderUid == myUid) return@forEach
+                        val obj = runCatching { JSONObject(sig.payloadJson) }.getOrNull() ?: return@forEach
+                        when (sig.signalType) {
+                            "OFFER" -> if (!isCaller) {
+                                handleRemoteOffer(obj.optString("type", "offer"), obj.optString("sdp"))
+                            }
+                            "ANSWER" -> if (isCaller) {
+                                handleRemoteAnswer(obj.optString("type", "answer"), obj.optString("sdp"))
+                            }
+                            "ICE" -> {
+                                val sdp = obj.optString("candidate")
+                                if (sdp.isNotBlank()) {
+                                    val cand = IceCandidate(
+                                        obj.optString("sdpMid", ""),
+                                        obj.optInt("sdpMLineIndex", 0),
+                                        sdp
+                                    )
+                                    synchronized(pendingIce) {
+                                        if (remoteSdpSet) peerConnection?.addIceCandidate(cand)
+                                        else pendingIce.add(cand)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                delay(750L)
+            }
+        }
+
+        if (isCaller && !offerSent) {
+            offerSent = true
+            createAndSendOffer()
+        }
+    }
+
+    private fun attachRemoteVideoTrack(vt: VideoTrack) {
+        remoteVideoTrack = vt
+        postMain {
+            remoteRenderer?.let { r -> runCatching { vt.addSink(r) } }
+            onRemoteVideoReady()
+        }
+    }
+
+    private fun setupVideoCapturer() {
+        val capturer: CameraVideoCapturer? = runCatching {
+            val c2 = Camera2Enumerator(context)
+            val d2 = c2.deviceNames.firstOrNull { c2.isFrontFacing(it) } ?: c2.deviceNames.firstOrNull()
+            if (d2 != null) c2.createCapturer(d2, null) else null
+        }.getOrNull() ?: runCatching {
+            val c1 = Camera1Enumerator(true)
+            val d1 = c1.deviceNames.firstOrNull { c1.isFrontFacing(it) } ?: c1.deviceNames.firstOrNull()
+            if (d1 != null) c1.createCapturer(d1, null) else null
+        }.getOrNull()
+
+        if (capturer != null) {
+            videoCapturer = capturer
+            runCatching {
                 surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase.eglBaseContext)
-                val videoSource = factory?.createVideoSource(videoCapturer!!.isScreencast)
-                videoCapturer?.initialize(surfaceTextureHelper, context, videoSource?.capturerObserver)
-                runCatching { videoCapturer?.startCapture(640, 480, 24) }
+                val videoSource = factory?.createVideoSource(capturer.isScreencast)
+                capturer.initialize(surfaceTextureHelper, context, videoSource?.capturerObserver)
+                // Low-end friendly resolution & fps (smooth on Infinix Smart 6 HD)
+                capturer.startCapture(480, 360, 20)
                 localVideoTrack = factory?.createVideoTrack("ARDAMSv0", videoSource)?.apply {
                     setEnabled(true)
-                    localRenderer?.let { addSink(it) }
+                    postMain { localRenderer?.let { addSink(it) } }
                     peerConnection?.addTrack(this, listOf("ARDAMS"))
                 }
+            }.onFailure {
+                postMain { onStateText("Camera busy — voice only active") }
             }
-        }
-
-        iceListener = inCol.addSnapshotListener { snap, _ ->
-            snap?.documentChanges?.forEach { chg ->
-                val d = chg.document.data
-                val sdp = d["candidate"] as? String ?: return@forEach
-                val mid = d["sdpMid"] as? String ?: ""
-                val idx = (d["sdpMLineIndex"] as? Number)?.toInt() ?: 0
-                val cand = IceCandidate(mid, idx, sdp)
-                if (remoteSdpSet) {
-                    peerConnection?.addIceCandidate(cand)
-                } else {
-                    pendingIce.add(cand)
-                }
-            }
-        }
-
-        if (isCaller) {
-            createAndSendOffer()
+        } else {
+            postMain { onStateText("No camera found — voice only") }
         }
     }
 
@@ -183,45 +286,60 @@ class WebRtcCallManager(
         }
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(sdp: SessionDescription?) {
-                if (sdp == null) return
+                if (sdp == null || released) return
                 pc.setLocalDescription(simpleSdpObserver(), sdp)
-                db.collection("calls").document(callId).update(
-                    "offer", mapOf("type" to sdp.type.canonicalForm(), "sdp" to sdp.description)
-                )
+                ioScope.launch {
+                    runCatching {
+                        val payload = JSONObject().apply {
+                            put("type", sdp.type.canonicalForm())
+                            put("sdp", sdp.description)
+                        }
+                        CallEngineApi.sendSignal(callId, myUid, "OFFER", payload)
+                    }
+                }
             }
             override fun onSetSuccess() {}
-            override fun onCreateFailure(e: String?) {}
+            override fun onCreateFailure(e: String?) {
+                postMain { onStateText("Offer failed: ${e ?: "error"}"); onIceFailed() }
+            }
             override fun onSetFailure(e: String?) {}
         }, constraints)
     }
 
-    fun onRemoteOfferReceived(type: String, sdpText: String) {
+    private fun handleRemoteOffer(type: String, sdpText: String) {
         val pc = peerConnection ?: return
-        if (remoteSdpSet) return
+        if (remoteSdpSet || sdpText.isBlank()) return
         val sdp = SessionDescription(SessionDescription.Type.fromCanonicalForm(type), sdpText)
         pc.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
-                remoteSdpSet = true
-                pendingIce.forEach { pc.addIceCandidate(it) }
-                pendingIce.clear()
+                synchronized(pendingIce) {
+                    remoteSdpSet = true
+                    pendingIce.forEach { pc.addIceCandidate(it) }
+                    pendingIce.clear()
+                }
                 val constraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideo) "true" else "false"))
                 }
                 pc.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(ans: SessionDescription?) {
-                        if (ans == null) return
+                        if (ans == null || released) return
                         pc.setLocalDescription(simpleSdpObserver(), ans)
-                        db.collection("calls").document(callId).update(
-                            mapOf(
-                                "answer" to mapOf("type" to ans.type.canonicalForm(), "sdp" to ans.description),
-                                "status" to "CONNECTED",
-                                "updatedAtMs" to System.currentTimeMillis()
-                            )
-                        )
+                        ioScope.launch {
+                            runCatching {
+                                val payload = JSONObject().apply {
+                                    put("type", ans.type.canonicalForm())
+                                    put("sdp", ans.description)
+                                }
+                                CallEngineApi.sendSignal(callId, myUid, "ANSWER", payload)
+                                CallEngineApi.updateCallStatus(callId, "CONNECTED", CallEngineApi.ENGINE_WEBRTC)
+                            }
+                        }
                     }
                     override fun onSetSuccess() {}
-                    override fun onCreateFailure(e: String?) {}
+                    override fun onCreateFailure(e: String?) {
+                        postMain { onStateText("Answer failed"); onIceFailed() }
+                    }
                     override fun onSetFailure(e: String?) {}
                 }, constraints)
             }
@@ -231,20 +349,45 @@ class WebRtcCallManager(
         }, sdp)
     }
 
-    fun onRemoteAnswerReceived(type: String, sdpText: String) {
+    private fun handleRemoteAnswer(type: String, sdpText: String) {
         val pc = peerConnection ?: return
-        if (remoteSdpSet) return
+        if (remoteSdpSet || sdpText.isBlank()) return
         val sdp = SessionDescription(SessionDescription.Type.fromCanonicalForm(type), sdpText)
         pc.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
-                remoteSdpSet = true
-                pendingIce.forEach { pc.addIceCandidate(it) }
-                pendingIce.clear()
+                synchronized(pendingIce) {
+                    remoteSdpSet = true
+                    pendingIce.forEach { pc.addIceCandidate(it) }
+                    pendingIce.clear()
+                }
             }
             override fun onCreateSuccess(p0: SessionDescription?) {}
             override fun onCreateFailure(p0: String?) {}
             override fun onSetFailure(p0: String?) {}
         }, sdp)
+    }
+
+    private fun requestAudioFocusSafe(speakerOn: Boolean) {
+        runCatching {
+            prevAudioMode = audioManager.mode
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioManager.isSpeakerphoneOn = speakerOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                focusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+        }
     }
 
     fun setMuted(muted: Boolean) {
@@ -264,7 +407,10 @@ class WebRtcCallManager(
     }
 
     fun release() {
-        runCatching { iceListener?.remove() }
+        if (released) return
+        released = true
+        runCatching { signalPollJob?.cancel() }
+        ioScope.cancel()
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
         runCatching { surfaceTextureHelper?.dispose() }
@@ -275,6 +421,9 @@ class WebRtcCallManager(
         runCatching { factory?.dispose() }
         runCatching { eglBase.release() }
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            }
             audioManager.isSpeakerphoneOn = false
             audioManager.mode = prevAudioMode
         }

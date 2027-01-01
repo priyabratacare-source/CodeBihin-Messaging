@@ -339,6 +339,9 @@ fun WalkieTalkieScreen(
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelLarge
                         )
+                        if (sp.role == "OWNER" || `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = sp.userId)) {
+                            `in`.codebihin.messaging.ui.components.OwnerVerifiedBadge(size = 16.dp)
+                        }
                     }
                 }
             }
@@ -582,7 +585,12 @@ fun WalkieTalkieScreen(
                         ) {
                             AvatarCircle(name = user.displayName, size = 36.dp, online = user.online, photoUrl = user.photoUrl)
                             Spacer(Modifier.width(10.dp))
-                            Text(user.displayName, fontWeight = FontWeight.Medium)
+                            `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
+                                name = user.displayName,
+                                showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = user.uid),
+                                fontWeight = FontWeight.Medium,
+                                badgeSize = 15.dp
+                            )
                         }
                     }
                 }
