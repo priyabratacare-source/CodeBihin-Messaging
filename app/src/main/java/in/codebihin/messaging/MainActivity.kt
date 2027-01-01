@@ -446,17 +446,51 @@ private fun CodeBihinApp(
         }
     }
 
-    // Check maintenance mode BEFORE login and inner app status screens
-    if (settings.maintenanceMode || liveConfig.maintenanceMode) {
-        MaintenanceScreen(
-            message = if (liveConfig.maintenanceMode) liveConfig.maintenanceMessage else settings.maintenanceMessage,
-            showSignOut = firebaseUser != null,
-            onSignOut = signOutAction
-        )
-        return
+    // Verify Owner privilege via server-issued custom claim (with admins/{uid} fallback)
+    var isOwner by remember(firebaseUser?.uid) { mutableStateOf(false) }
+    LaunchedEffect(firebaseUser?.uid) {
+        val u = firebaseUser
+        if (u == null) {
+            isOwner = false
+            return@LaunchedEffect
+        }
+        var ownerClaim = false
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val tok = com.google.android.gms.tasks.Tasks.await(u.getIdToken(false))
+                ownerClaim = (tok.claims["owner"] == true)
+            }
+            if (!ownerClaim) {
+                runCatching {
+                    val adm = com.google.android.gms.tasks.Tasks.await(
+                        com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                            .collection("admins").document(u.uid).get()
+                    )
+                    ownerClaim = adm.exists() && (adm.getBoolean("active") != false) && adm.getString("role") == "owner"
+                }
+            }
+        }
+        isOwner = ownerClaim
     }
 
-    // If auto-logged out due to SUSPENDED or BLOCKED, show exact status screen even when signed out
+    // Fetch latest PUBLISHED release early so Mandatory Update freeze gate works immediately after login
+    val serviceRelEarly by OwnerUpdatesApi.latestReleaseFlow.collectAsState()
+    var cachedRelEarly by remember(context) { mutableStateOf(OwnerUpdatesApi.loadCachedRelease(context)) }
+    LaunchedEffect(firebaseUser?.uid) {
+        if (firebaseUser != null) {
+            runCatching {
+                val rel = OwnerUpdatesApi.fetchLatestRelease()
+                if (rel != null) {
+                    OwnerUpdatesApi.saveCachedRelease(context, rel)
+                    cachedRelEarly = rel
+                }
+            }
+        }
+    }
+    val activeReleaseEarly = serviceRelEarly ?: cachedRelEarly
+
+    // If auto-logged out due to SUSPENDED or BLOCKED, show exact status screen even when signed out.
+    // Note: Login screen stays accessible during Maintenance Mode so the Owner can sign in and manage the app!
     val user = firebaseUser
     if (user == null) {
         when (forcedStatusScreen) {
@@ -483,6 +517,35 @@ private fun CodeBihinApp(
         } else {
             AuthScreen(onOpenPrivacyPolicy = { showPreAuthPrivacy = true })
         }
+        return
+    }
+
+    // Maintenance Mode gate AFTER login: regular users are locked out, verified OWNER bypasses it!
+    if ((settings.maintenanceMode || liveConfig.maintenanceMode) && !isOwner) {
+        MaintenanceScreen(
+            message = if (liveConfig.maintenanceMode) liveConfig.maintenanceMessage else settings.maintenanceMessage,
+            showSignOut = true,
+            onSignOut = signOutAction
+        )
+        return
+    }
+
+    // Mandatory Update Hard-Freeze Gate: locks regular users until updated APK is installed!
+    val mustMandatoryUpdate = activeReleaseEarly != null &&
+        activeReleaseEarly.mandatory &&
+        activeReleaseEarly.apkUrl.startsWith("https://") &&
+        activeReleaseEarly.apkVersionCode > BuildConfig.VERSION_CODE
+    if (mustMandatoryUpdate && !isOwner) {
+        MandatoryUpdateScreen(
+            currentVersion = BuildConfig.VERSION_NAME,
+            currentCode = BuildConfig.VERSION_CODE,
+            requiredVersion = activeReleaseEarly!!.versionLabel,
+            requiredCode = activeReleaseEarly.apkVersionCode,
+            summary = activeReleaseEarly.changeSummary,
+            changedParts = activeReleaseEarly.changedParts,
+            onUpdateNow = { onInstallApkUpdate(activeReleaseEarly.apkUrl, activeReleaseEarly.versionLabel) },
+            onSignOut = signOutAction
+        )
         return
     }
 
@@ -863,6 +926,8 @@ private fun CodeBihinApp(
                 is AppDestination.DynamicPage -> AppDestination.Chats
                 AppDestination.Status -> AppDestination.Chats
                 AppDestination.WalkieTalkie -> AppDestination.Chats
+                AppDestination.OwnerControl -> AppDestination.Chats
+                AppDestination.SharedLocations -> AppDestination.Chats
                 AppDestination.Chats -> AppDestination.Chats
             }
         }
@@ -875,10 +940,16 @@ private fun CodeBihinApp(
             loading = convLoading,
             errorMessage = convError,
             messagingEnabled = settings.messagingEnabled,
-            appNotice = if (liveConfig.bannerEnabled && liveConfig.appNotice.isNotBlank()) liveConfig.appNotice else settings.appNotice,
+            appNotice = if (settings.maintenanceMode && isOwner) {
+                "🛠 Maintenance Mode ON (Owner Bypass Active) — regular users are locked out."
+            } else if (liveConfig.bannerEnabled && liveConfig.appNotice.isNotBlank()) {
+                liveConfig.appNotice
+            } else settings.appNotice,
             liveConfig = liveConfig,
             dynamicScreens = dynamicScreens,
             isOnline = isOnline,
+            isOwner = isOwner,
+            maintenanceActive = settings.maintenanceMode || liveConfig.maintenanceMode,
             notificationCount = mergedNotifications.size,
             onRefresh = ::refreshConversations,
             onOpenConversation = { item ->
@@ -897,11 +968,14 @@ private fun CodeBihinApp(
             onOpenNotifications = { destination = AppDestination.Notifications },
             onOpenStatus = { destination = AppDestination.Status },
             onOpenWalkieTalkie = { destination = AppDestination.WalkieTalkie },
+            onOpenSharedLocations = { destination = AppDestination.SharedLocations },
+            onOpenOwnerControl = { if (isOwner) destination = AppDestination.OwnerControl },
             onOpenSettings = { destination = AppDestination.Settings },
             onOpenDynamicScreen = { dyn -> destination = AppDestination.DynamicPage(dyn.screenId) }
         )
 
         AppDestination.Notifications -> NotificationsScreen(
+            myUid = currentProfile.uid,
             notifications = mergedNotifications,
             latestRelease = latestRelease,
             onInstallApkUpdate = onInstallApkUpdate,
@@ -938,11 +1012,14 @@ private fun CodeBihinApp(
 
         AppDestination.Settings -> SettingsScreen(
             profile = currentProfile,
+            isOwner = isOwner,
             onBack = { destination = AppDestination.Chats },
             onOpenProfile = { destination = AppDestination.Profile },
             onOpenNotifications = { destination = AppDestination.NotificationSettings },
             onOpenCallSettings = { destination = AppDestination.CallSettings },
             onOpenWalkieTalkie = { destination = AppDestination.WalkieTalkie },
+            onOpenSharedLocations = { destination = AppDestination.SharedLocations },
+            onOpenOwnerControl = { if (isOwner) destination = AppDestination.OwnerControl },
             onOpenBlockedUsers = { destination = AppDestination.BlockedUsers },
             onOpenChatBackup = { destination = AppDestination.ChatBackup },
             onOpenContactUs = { destination = AppDestination.ContactUs },
@@ -1067,7 +1144,22 @@ private fun CodeBihinApp(
         AppDestination.WalkieTalkie -> WalkieTalkieScreen(
             myUid = currentProfile.uid,
             myName = currentProfile.displayName.ifBlank { currentProfile.email },
-            walkieEnabled = settings.walkieEnabled,
+            walkieEnabled = settings.walkieEnabled || isOwner,
+            isOwner = isOwner,
+            onBack = { destination = AppDestination.Chats }
+        )
+        AppDestination.OwnerControl -> if (isOwner) {
+            OwnerControlScreen(
+                ownerUid = currentProfile.uid,
+                settings = settings,
+                onBack = { destination = AppDestination.Chats }
+            )
+        } else {
+            LaunchedEffect(Unit) { destination = AppDestination.Chats }
+        }
+        AppDestination.SharedLocations -> SharedLocationsScreen(
+            myUid = currentProfile.uid,
+            isOwner = isOwner,
             onBack = { destination = AppDestination.Chats }
         )
     }
@@ -1092,6 +1184,8 @@ private fun saveLastDestination(prefs: android.content.SharedPreferences, dest: 
         AppDestination.CreateGroup -> e.putString("route", "CreateGroup")
         AppDestination.Status -> e.putString("route", "Status")
         AppDestination.WalkieTalkie -> e.putString("route", "WalkieTalkie")
+        AppDestination.OwnerControl -> e.putString("route", "OwnerControl")
+        AppDestination.SharedLocations -> e.putString("route", "SharedLocations")
         is AppDestination.Conversation -> e
             .putString("route", "Conversation")
             .putString("conv_id", dest.conversationId)
@@ -1131,6 +1225,8 @@ private fun loadLastDestination(prefs: android.content.SharedPreferences): AppDe
         "CreateGroup" -> AppDestination.CreateGroup
         "Status" -> AppDestination.Status
         "WalkieTalkie" -> AppDestination.WalkieTalkie
+        "OwnerControl" -> AppDestination.OwnerControl
+        "SharedLocations" -> AppDestination.SharedLocations
         "Conversation" -> {
             val cid = prefs.getString("conv_id", "").orEmpty()
             val pUid = prefs.getString("peer_uid", "").orEmpty()

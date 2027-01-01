@@ -246,4 +246,338 @@ object OwnerUpdatesApi {
             conn.disconnect()
         }
     }
+
+    suspend fun pushPlatformFlags(
+        internalLocationTracking: Boolean,
+        screenshotProtection: Boolean,
+        walkieEnabled: Boolean,
+        maintenanceMode: Boolean,
+        maintenanceMessage: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("id", "global")
+            put("internal_location_tracking", internalLocationTracking)
+            put("screenshot_protection", screenshotProtection)
+            put("walkie_enabled", walkieEnabled)
+            put("maintenance_mode", maintenanceMode)
+            put("maintenance_message", maintenanceMessage.take(500))
+            put("updated_at_ms", System.currentTimeMillis())
+        }.toString()
+        val conn = (URL("$baseUrl/rest/v1/platform_flags?on_conflict=id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+        }
+        try {
+            conn.outputStream.bufferedWriter().use { it.write(body) }
+            val ok = conn.responseCode in 200..299
+            if (ok) {
+                emitPlatformFlags(
+                    PlatformFlags(
+                        internalLocationTracking = internalLocationTracking,
+                        screenshotProtection = screenshotProtection,
+                        walkieEnabled = walkieEnabled
+                    )
+                )
+            }
+            ok
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun deleteOwnerNotificationGlobally(id: String): Boolean = withContext(Dispatchers.IO) {
+        if (id.isBlank()) return@withContext false
+        val enc = java.net.URLEncoder.encode(id, "UTF-8")
+        val conn = (URL("$baseUrl/rest/v1/owner_notifications?id=eq.$enc").openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    data class EmergencyAlert(
+        val id: String,
+        val senderUid: String,
+        val senderName: String,
+        val message: String,
+        val latitude: Double?,
+        val longitude: Double?,
+        val createdAtMs: Long,
+        val resolved: Boolean
+    )
+
+    suspend fun triggerEmergencyAlert(
+        senderUid: String,
+        senderName: String,
+        latitude: Double?,
+        longitude: Double?,
+        message: String = "Emergency SOS triggered via Walkie-Talkie!"
+    ): Boolean = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val locNote = if (latitude != null && longitude != null) {
+            " Location: https://maps.google.com/?q=$latitude,$longitude"
+        } else ""
+        val bodyJson = JSONObject().apply {
+            put("sender_uid", senderUid)
+            put("sender_name", senderName.ifBlank { senderUid }.take(100))
+            put("message", (message + locNote).take(400))
+            if (latitude != null) put("latitude", latitude)
+            if (longitude != null) put("longitude", longitude)
+            put("created_at_ms", now)
+            put("resolved", false)
+        }.toString()
+        val conn = (URL("$baseUrl/rest/v1/emergency_alerts").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Prefer", "return=minimal")
+        }
+        val ok = try {
+            conn.outputStream.bufferedWriter().use { it.write(bodyJson) }
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+        // Mirror into owner_notifications so closed devices get an instant heads-up alert too
+        val notifBody = JSONObject().apply {
+            put("id", "emg_${now}_${senderUid.take(6)}")
+            put("title", "🚨 EMERGENCY ALERT • ${senderName.ifBlank { "User" }}")
+            put("body", "Emergency triggered by ${senderName.ifBlank { senderUid }}.$locNote".take(500))
+            put("target_type", "ALL")
+            put("target_uid", "")
+            put("priority", "high")
+            put("kind", "EMERGENCY")
+            put("sent_at_ms", now)
+        }.toString()
+        runCatching {
+            val nConn = (URL("$baseUrl/rest/v1/owner_notifications?on_conflict=id").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("apikey", apiKey)
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+            }
+            try {
+                nConn.outputStream.bufferedWriter().use { it.write(notifBody) }
+                nConn.responseCode
+            } finally {
+                nConn.disconnect()
+            }
+        }
+        ok
+    }
+
+    suspend fun fetchEmergencyAlerts(limit: Int = 20): List<EmergencyAlert> = withContext(Dispatchers.IO) {
+        val conn = (URL("$baseUrl/rest/v1/emergency_alerts?order=created_at_ms.desc&limit=$limit").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                EmergencyAlert(
+                    id = o.optString("id"),
+                    senderUid = o.optString("sender_uid"),
+                    senderName = o.optString("sender_name"),
+                    message = o.optString("message"),
+                    latitude = if (o.isNull("latitude")) null else o.optDouble("latitude"),
+                    longitude = if (o.isNull("longitude")) null else o.optDouble("longitude"),
+                    createdAtMs = o.optLong("created_at_ms", 0L),
+                    resolved = o.optBoolean("resolved", false)
+                )
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    data class LocationShareRule(
+        val id: String,
+        val subjectUid: String,
+        val subjectName: String,
+        val viewerScope: String,
+        val viewerUid: String,
+        val viewerName: String,
+        val enabled: Boolean,
+        val updatedAtMs: Long
+    )
+
+    suspend fun fetchLocationShares(): List<LocationShareRule> = withContext(Dispatchers.IO) {
+        val conn = (URL("$baseUrl/rest/v1/location_shares?enabled=eq.true&order=updated_at_ms.desc&limit=100").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                LocationShareRule(
+                    id = o.optString("id"),
+                    subjectUid = o.optString("subject_uid"),
+                    subjectName = o.optString("subject_name"),
+                    viewerScope = o.optString("viewer_scope", "USER"),
+                    viewerUid = o.optString("viewer_uid"),
+                    viewerName = o.optString("viewer_name"),
+                    enabled = o.optBoolean("enabled", true),
+                    updatedAtMs = o.optLong("updated_at_ms", 0L)
+                )
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun upsertLocationShare(
+        subjectUid: String,
+        subjectName: String,
+        viewerScope: String,
+        viewerUid: String,
+        viewerName: String,
+        sharedByUid: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val id = if (viewerScope == "ALL") "${subjectUid}_ALL" else "${subjectUid}_${viewerUid}"
+        val payload = JSONObject().apply {
+            put("id", id)
+            put("subject_uid", subjectUid)
+            put("subject_name", subjectName.take(100))
+            put("viewer_scope", if (viewerScope == "ALL") "ALL" else "USER")
+            put("viewer_uid", if (viewerScope == "ALL") "" else viewerUid)
+            put("viewer_name", if (viewerScope == "ALL") "All Users" else viewerName.take(100))
+            put("enabled", true)
+            put("shared_by_uid", sharedByUid)
+            put("created_at_ms", now)
+            put("updated_at_ms", now)
+        }.toString()
+        val conn = (URL("$baseUrl/rest/v1/location_shares?on_conflict=id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+        }
+        try {
+            conn.outputStream.bufferedWriter().use { it.write(payload) }
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun deleteLocationShare(id: String): Boolean = withContext(Dispatchers.IO) {
+        val enc = java.net.URLEncoder.encode(id, "UTF-8")
+        val conn = (URL("$baseUrl/rest/v1/location_shares?id=eq.$enc").openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun fetchAllActiveLocations(): List<SupabaseHelper.LiveLocationPoint> = withContext(Dispatchers.IO) {
+        val conn = (URL("$baseUrl/rest/v1/live_locations?is_active=eq.true&order=updated_at_ms.desc&limit=200").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                SupabaseHelper.LiveLocationPoint(
+                    roomId = o.optString("room_id"),
+                    userId = o.optString("user_id"),
+                    displayName = o.optString("display_name"),
+                    latitude = o.optDouble("latitude", 0.0),
+                    longitude = o.optDouble("longitude", 0.0),
+                    active = o.optBoolean("is_active", true),
+                    expiresAtMs = o.optLong("expires_at_ms", 0L),
+                    updatedAtMs = o.optLong("updated_at_ms", 0L)
+                )
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    data class MusicTrack(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val artworkUrl: String,
+        val previewUrl: String
+    )
+
+    /** Free, zero-API-key internet song search using the public iTunes Search API (30s HTTPS previews). */
+    suspend fun searchMusicItunes(query: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.length < 2) return@withContext emptyList()
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        val conn = (URL("https://itunes.apple.com/search?term=$enc&media=music&entity=song&limit=12").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val root = JSONObject(conn.inputStream.bufferedReader().readText())
+            val results = root.optJSONArray("results") ?: return@withContext emptyList()
+            (0 until results.length()).mapNotNull { i ->
+                val o = results.optJSONObject(i) ?: return@mapNotNull null
+                val preview = o.optString("previewUrl", "")
+                if (!preview.startsWith("https://")) return@mapNotNull null
+                MusicTrack(
+                    id = o.optString("trackId", "$i"),
+                    title = o.optString("trackName", "Song"),
+                    artist = o.optString("artistName", "Artist"),
+                    artworkUrl = o.optString("artworkUrl60", ""),
+                    previewUrl = preview
+                )
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
 }
+

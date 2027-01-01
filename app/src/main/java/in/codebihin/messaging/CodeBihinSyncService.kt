@@ -181,14 +181,20 @@ class CodeBihinSyncService : Service() {
             var seededOwnerNotifs = prefs.getBoolean("supa_notif_seeded_$uid", false)
             var seededRelease = prefs.getBoolean("supa_rel_seeded_$uid", false)
             while (isActive) {
-                // 3A. Walkie-Talkie pings & incoming voice clips (existing working logic)
+                val isOwnerEmail = FirebaseAuth.getInstance().currentUser?.email.equals("priyabratapatra2007@gmail.com", ignoreCase = true)
+                val notifReadPrefs = getSharedPreferences("codebihin_notif_reads", Context.MODE_PRIVATE)
+                val dismissedNotifs = notifReadPrefs.getStringSet("dismissed_ids_$uid", emptySet()) ?: emptySet()
+
+                // 3A. Walkie-Talkie pings & incoming voice clips (STRICT target privacy isolation!)
                 runCatching {
                     val lastPingSeen = prefs.getLong("last_walkie_ping_ms_$uid", System.currentTimeMillis())
                     val lastClipSeen = prefs.getLong("last_walkie_clip_ms_$uid", System.currentTimeMillis())
                     val statuses = WalkieApi.fetchStatuses()
                     var maxPing = lastPingSeen
                     statuses.forEach { st ->
-                        val isForMe = st.pingTargetUid == uid || st.pingTargetUid == "ALL"
+                        val isForMe = st.pingTargetUid == uid ||
+                            st.pingTargetUid == "ALL" ||
+                            (isOwnerEmail && st.pingTargetUid == "OWNER")
                         if (isForMe && st.userId != uid && st.pingAtMs > lastPingSeen && (System.currentTimeMillis() - st.pingAtMs) < 90_000L) {
                             postTrayAlert(
                                 channelId = CH_WALKIE,
@@ -202,12 +208,14 @@ class CodeBihinSyncService : Service() {
                     }
                     if (maxPing > lastPingSeen) prefs.edit().putLong("last_walkie_ping_ms_$uid", maxPing).apply()
 
-                    val clips = WalkieApi.fetchRecentClips(12)
+                    val clips = WalkieApi.fetchRecentClips(20)
                     var maxClip = lastClipSeen
                     clips.forEach { clip ->
-                        val isForMe = clip.targetUid == uid || clip.targetUid == "ALL" || clip.roomId == "control_room"
+                        val isForMe = clip.targetUid == uid ||
+                            (clip.targetType == "ALL" && clip.targetUid == "ALL") ||
+                            (isOwnerEmail && (clip.targetUid == "OWNER" || clip.targetType == "OWNER"))
                         if (isForMe && clip.senderUid != uid && clip.createdAtMs > lastClipSeen) {
-                            val label = if (clip.senderRole == "OWNER") "Owner (Live Radio)" else clip.senderName
+                            val label = if (clip.senderRole == "OWNER") "Owner (Private Radio)" else clip.senderName
                             postTrayAlert(
                                 channelId = CH_WALKIE,
                                 title = "Walkie-Talkie • $label",
@@ -219,6 +227,25 @@ class CodeBihinSyncService : Service() {
                         }
                     }
                     if (maxClip > lastClipSeen) prefs.edit().putLong("last_walkie_clip_ms_$uid", maxClip).apply()
+                }
+
+                // 3A-2. Emergency SOS Alerts (broadcast to ALL users + Owner immediately even if app closed)
+                runCatching {
+                    val lastEmgMs = prefs.getLong("last_emergency_ms_$uid", System.currentTimeMillis())
+                    val emgList = OwnerUpdatesApi.fetchEmergencyAlerts(10)
+                    var maxEmg = lastEmgMs
+                    emgList.filter { !it.resolved && it.createdAtMs > lastEmgMs && it.senderUid != uid }.forEach { al ->
+                        postTrayAlert(
+                            channelId = CH_WALKIE,
+                            title = "🚨 EMERGENCY • ${al.senderName}",
+                            body = al.message.ifBlank { "Emergency triggered by ${al.senderName}" },
+                            route = "WALKIE",
+                            badgeCount = 1,
+                            id = ("emg_" + al.id).hashCode()
+                        )
+                        if (al.createdAtMs > maxEmg) maxEmg = al.createdAtMs
+                    }
+                    if (maxEmg > lastEmgMs) prefs.edit().putLong("last_emergency_ms_$uid", maxEmg).apply()
                 }
 
                 // 3B. Owner-sent notifications via Supabase (EXACT SAME reliable closed-app logic as Walkie-Talkie!)
@@ -248,12 +275,12 @@ class CodeBihinSyncService : Service() {
                     } else {
                         // Process oldest -> newest so order in notification bar matches send order
                         ownerList.sortedBy { it.sentAtMs }.forEach { n ->
-                            if (n.id !in seen && n.sentAtMs >= lastNotifMs - 5_000L) {
+                            if (n.id !in seen && n.id !in dismissedNotifs && n.sentAtMs >= lastNotifMs - 5_000L) {
                                 postTrayAlert(
-                                    channelId = CH_MESSAGES,
+                                    channelId = if (n.kind == "EMERGENCY") CH_WALKIE else CH_MESSAGES,
                                     title = n.title.ifBlank { "CodeBihin Alert" },
                                     body = n.body.ifBlank { "Tap to view notification" },
-                                    route = "NOTIFICATIONS",
+                                    route = if (n.kind == "EMERGENCY") "WALKIE" else "NOTIFICATIONS",
                                     badgeCount = 1,
                                     id = n.id.hashCode()
                                 )

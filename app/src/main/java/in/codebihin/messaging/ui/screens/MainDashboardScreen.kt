@@ -9,11 +9,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
@@ -52,6 +54,8 @@ fun MainDashboardScreen(
     liveConfig: LiveUiConfig = LiveUiConfig(),
     dynamicScreens: List<DibScreen> = emptyList(),
     isOnline: Boolean = true,
+    isOwner: Boolean = false,
+    maintenanceActive: Boolean = false,
     notificationCount: Int = 0,
     onRefresh: () -> Unit,
     onOpenConversation: (ConversationItem) -> Unit,
@@ -61,6 +65,8 @@ fun MainDashboardScreen(
     onOpenNotifications: () -> Unit = {},
     onOpenStatus: () -> Unit = {},
     onOpenWalkieTalkie: () -> Unit = {},
+    onOpenSharedLocations: () -> Unit = {},
+    onOpenOwnerControl: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenDynamicScreen: (DibScreen) -> Unit = {}
 ) {
@@ -213,22 +219,38 @@ fun MainDashboardScreen(
                         IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
                             Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color.White)
                         }
-                        if (menuDynamicScreens.isNotEmpty()) {
-                            Box {
-                                IconButton(onClick = { moreMenuOpen = true }) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = "More screens", tint = Color.White)
+                        Box {
+                            IconButton(onClick = { moreMenuOpen = true }) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = Color.White)
+                            }
+                            DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                                if (isOwner) {
+                                    DropdownMenuItem(
+                                        text = { Text("Owner Control") },
+                                        leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, null, tint = Color(0xFF0B4447)) },
+                                        onClick = {
+                                            moreMenuOpen = false
+                                            onOpenOwnerControl()
+                                        }
+                                    )
                                 }
-                                DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
-                                    menuDynamicScreens.forEach { dyn ->
-                                        DropdownMenuItem(
-                                            text = { Text(dyn.name) },
-                                            leadingIcon = { Icon(dibIconFor(dyn.icon), null) },
-                                            onClick = {
-                                                moreMenuOpen = false
-                                                onOpenDynamicScreen(dyn)
-                                            }
-                                        )
+                                DropdownMenuItem(
+                                    text = { Text("Live Shared Locations") },
+                                    leadingIcon = { Icon(Icons.Filled.LocationOn, null) },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        onOpenSharedLocations()
                                     }
+                                )
+                                menuDynamicScreens.forEach { dyn ->
+                                    DropdownMenuItem(
+                                        text = { Text(dyn.name) },
+                                        leadingIcon = { Icon(dibIconFor(dyn.icon), null) },
+                                        onClick = {
+                                            moreMenuOpen = false
+                                            onOpenDynamicScreen(dyn)
+                                        }
+                                    )
                                 }
                             }
                         }

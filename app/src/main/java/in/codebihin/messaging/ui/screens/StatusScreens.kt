@@ -196,3 +196,95 @@ fun MaintenanceScreen(
         }
     }
 }
+
+@Composable
+fun MandatoryUpdateScreen(
+    currentVersion: String,
+    currentCode: Int,
+    requiredVersion: String,
+    requiredCode: Int,
+    summary: String,
+    changedParts: List<String>,
+    onUpdateNow: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF062124))
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            color = Color(0xFF0B4447),
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier.size(88.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.Build,
+                    contentDescription = null,
+                    tint = Color(0xFFFDE047),
+                    modifier = Modifier.size(44.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "Mandatory Update Required",
+            style = MaterialTheme.typography.headlineSmall,
+            color = Color.White,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Your installed version ($currentVersion • Build $currentCode) must be updated to $requiredVersion (Build $requiredCode) before continuing to use CodeBihin.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color(0xFFCCFBF1),
+            textAlign = TextAlign.Center
+        )
+        if (changedParts.isNotEmpty() || summary.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (changedParts.isNotEmpty()) {
+                        Text(
+                            "Updated: ${changedParts.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF5EEAD4)
+                        )
+                    }
+                    if (summary.isNotBlank()) {
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFE2E8F0)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        Button(
+            onClick = onUpdateNow,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFDE047), contentColor = Color(0xFF052023)),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) { Text("Download & Install Update") }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "App features are locked until this mandatory update is installed. All chats stay safe.",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFF94A3B8),
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(
+            onClick = onSignOut,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) { Text("Sign Out", color = Color.White) }
+    }
+}
+

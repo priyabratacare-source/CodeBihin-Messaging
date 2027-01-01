@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Block
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -57,11 +60,14 @@ import org.json.JSONObject
 @Composable
 fun SettingsScreen(
     profile: UserProfile,
+    isOwner: Boolean = false,
     onBack: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenCallSettings: () -> Unit = {},
     onOpenWalkieTalkie: () -> Unit = {},
+    onOpenSharedLocations: () -> Unit = {},
+    onOpenOwnerControl: () -> Unit = {},
     onOpenBlockedUsers: () -> Unit,
     onOpenChatBackup: () -> Unit,
     onOpenContactUs: () -> Unit,
@@ -71,6 +77,13 @@ fun SettingsScreen(
     onSignOut: () -> Unit
 ) {
     val ctx = LocalContext.current
+    var showChangePwd by remember { mutableStateOf(false) }
+    var oldPwd by remember { mutableStateOf("") }
+    var newPwd by remember { mutableStateOf("") }
+    var confirmPwd by remember { mutableStateOf("") }
+    var pwdBusy by remember { mutableStateOf(false) }
+    var pwdErr by remember { mutableStateOf("") }
+
     Scaffold(
         containerColor = Color.White,
         topBar = { SimpleBackTopBar(title = "Settings", onBack = onBack) }
@@ -129,6 +142,22 @@ fun SettingsScreen(
 
             HorizontalDivider(color = CodeBihinColors.SurfaceSoft, thickness = 8.dp)
 
+            if (isOwner) {
+                Text(
+                    "OWNER ADMINISTRATION",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF0F766E),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+                SettingsRow(
+                    Icons.Filled.AdminPanelSettings,
+                    "Owner Control (Block / Maintenance / Settings)",
+                    tint = Color(0xFF0B4447),
+                    onClick = onOpenOwnerControl
+                )
+                HorizontalDivider(color = CodeBihinColors.SurfaceSoft, thickness = 8.dp)
+            }
+
             Text(
                 "SETTINGS",
                 style = MaterialTheme.typography.labelSmall,
@@ -136,9 +165,11 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
             )
             SettingsRow(Icons.Filled.Person, "Account & Profile", onClick = onOpenProfile)
+            SettingsRow(Icons.Filled.Lock, "Change Password", onClick = { pwdErr = ""; showChangePwd = true })
             SettingsRow(Icons.Filled.Notifications, "Notifications", onClick = onOpenNotifications)
             SettingsRow(Icons.Filled.Call, "Call Settings", onClick = onOpenCallSettings)
             SettingsRow(Icons.Filled.SettingsVoice, "Walkie-Talkie (Push-to-Talk)", onClick = onOpenWalkieTalkie)
+            SettingsRow(Icons.Filled.LocationOn, "Live Shared Locations", onClick = onOpenSharedLocations)
             SettingsRow(Icons.Filled.BatteryChargingFull, "Background Live Sync (Battery)", onClick = {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                     runCatching {
@@ -178,6 +209,81 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showChangePwd) {
+        AlertDialog(
+            onDismissRequest = { if (!pwdBusy) showChangePwd = false },
+            title = { Text("Change Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = oldPwd,
+                        onValueChange = { oldPwd = it },
+                        label = { Text("Current Password") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPwd,
+                        onValueChange = { newPwd = it },
+                        label = { Text("New Password (min 6 chars)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPwd,
+                        onValueChange = { confirmPwd = it },
+                        label = { Text("Confirm New Password") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pwdErr.isNotBlank()) {
+                        Text(pwdErr, color = CodeBihinColors.DangerRed, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            dismissButton = { TextButton(enabled = !pwdBusy, onClick = { showChangePwd = false }) { Text("Cancel") } },
+            confirmButton = {
+                Button(
+                    enabled = !pwdBusy,
+                    onClick = {
+                        when {
+                            oldPwd.isBlank() -> pwdErr = "Enter your current password."
+                            newPwd.length < 6 -> pwdErr = "New password must be at least 6 characters."
+                            newPwd != confirmPwd -> pwdErr = "New passwords do not match."
+                            else -> {
+                                val u = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+                                val em = u?.email.orEmpty()
+                                if (u == null || em.isBlank()) {
+                                    pwdErr = "Not signed in with email/password."
+                                } else {
+                                    pwdBusy = true; pwdErr = ""
+                                    val cred = com.google.firebase.auth.EmailAuthProvider.getCredential(em, oldPwd)
+                                    u.reauthenticate(cred).addOnCompleteListener { re ->
+                                        if (!re.isSuccessful) {
+                                            pwdBusy = false
+                                            pwdErr = re.exception?.localizedMessage ?: "Current password is incorrect."
+                                        } else {
+                                            u.updatePassword(newPwd).addOnCompleteListener { upd ->
+                                                pwdBusy = false
+                                                if (upd.isSuccessful) {
+                                                    oldPwd = ""; newPwd = ""; confirmPwd = ""
+                                                    showChangePwd = false
+                                                    android.widget.Toast.makeText(ctx, "Password updated successfully!", android.widget.Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    pwdErr = upd.exception?.localizedMessage ?: "Could not update password."
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ) { Text(if (pwdBusy) "Updating…" else "Update") }
+            }
+        )
     }
 }
 

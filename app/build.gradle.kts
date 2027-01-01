@@ -12,9 +12,9 @@ android {
     defaultConfig {
         applicationId = "in.codebihin.messaging"
         minSdk = 23
-        targetSdk = 35
-        versionCode = 13
-        versionName = "2.8.2"
+        targetSdk = 34
+        versionCode = 14
+        versionName = "2.8.3"
 
         // Real-device ABI support only: 32-bit armeabi-v7a (Infinix Smart 6 HD / Android Go)
         // + 64-bit arm64-v8a (modern phones). Drops x86/x86_64 emulator libs to cut APK size sharply.
@@ -31,6 +31,30 @@ android {
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_76hxPZ2HxDJuQbRMiYJp1Q_7OxP3DCv\"")
     }
 
+    val ksPath = System.getenv("CODEBIHIN_KEYSTORE_PATH")
+    val ksPass = System.getenv("CODEBIHIN_KEYSTORE_PASS")
+    val ksAlias = System.getenv("CODEBIHIN_KEY_ALIAS")
+    val ksKeyPass = System.getenv("CODEBIHIN_KEY_PASS")
+    val hasReleaseKs = !ksPath.isNullOrBlank() && file(ksPath).exists() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseKs) {
+            create("release") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
+
     buildTypes {
         getByName("release") {
             isMinifyEnabled = true
@@ -39,8 +63,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Signed with debug keystore so the shrunk release APK installs directly without extra setup
-            signingConfig = signingConfigs.getByName("debug")
+            // Deterministic permanent release keystore from CI secrets; falls back to debug locally
+            signingConfig = if (hasReleaseKs) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
 

@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -30,6 +32,7 @@ import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 
 @Composable
 fun NotificationsScreen(
+    myUid: String = "",
     notifications: List<OwnerNotification>,
     latestRelease: AppReleaseInfo? = null,
     onInstallApkUpdate: (String, String) -> Unit = { _, _ -> },
@@ -37,8 +40,12 @@ fun NotificationsScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("codebihin_notif_reads", Context.MODE_PRIVATE) }
+    val dismissedKey = if (myUid.isNotBlank()) "dismissed_ids_$myUid" else "dismissed_ids"
     var readIds by remember {
         mutableStateOf(prefs.getStringSet("read_ids", emptySet())?.toSet() ?: emptySet())
+    }
+    var dismissedIds by remember(dismissedKey) {
+        mutableStateOf(prefs.getStringSet(dismissedKey, emptySet())?.toSet() ?: emptySet())
     }
 
     fun markRead(ids: Collection<String>) {
@@ -47,25 +54,35 @@ fun NotificationsScreen(
         prefs.edit().putStringSet("read_ids", updated).apply()
     }
 
-    val unreadCount = notifications.count { it.id !in readIds }
+    fun dismiss(ids: Collection<String>) {
+        val updated = (dismissedIds + ids).toList().takeLast(300).toSet()
+        dismissedIds = updated
+        prefs.edit().putStringSet(dismissedKey, updated).apply()
+    }
+
+    val visibleNotifications = remember(notifications, dismissedIds) {
+        notifications.filter { it.id !in dismissedIds }
+    }
+    val unreadCount = visibleNotifications.count { it.id !in readIds }
 
     Scaffold(
         containerColor = Color.White,
         topBar = {
             SimpleBackTopBar(
                 title = "Notifications & Updates",
-                subtitle = if (unreadCount > 0) "$unreadCount unread · ${notifications.size} total" else "All caught up",
+                subtitle = if (unreadCount > 0) "$unreadCount unread · ${visibleNotifications.size} total" else "${visibleNotifications.size} alerts",
                 onBack = onBack,
                 actions = {
                     if (unreadCount > 0) {
-                        TextButton(onClick = { markRead(notifications.map { it.id }) }) {
-                            Icon(
-                                Icons.Filled.DoneAll,
-                                contentDescription = "Mark all read",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Mark all read")
+                        IconButton(onClick = { markRead(visibleNotifications.map { it.id }) }) {
+                            Icon(Icons.Filled.DoneAll, contentDescription = "Mark all read")
+                        }
+                    }
+                    if (visibleNotifications.isNotEmpty()) {
+                        TextButton(onClick = { dismiss(visibleNotifications.map { it.id }) }) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear all", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Clear")
                         }
                     }
                 }
@@ -156,24 +173,26 @@ fun NotificationsScreen(
                 }
             }
 
-            if (notifications.isEmpty()) {
+            if (visibleNotifications.isEmpty()) {
                 item(key = "empty_state") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 48.dp)) {
                         EmptyPlaceholder(
                             icon = Icons.Filled.Notifications,
-                            title = "No notifications yet",
-                            subtitle = "Official CodeBihin alerts, announcements, and live app updates will appear here."
+                            title = "No notifications",
+                            subtitle = "Official CodeBihin alerts, emergency notices, and live app updates will appear here."
                         )
                     }
                 }
             } else {
-                items(notifications, key = { it.id }) { item ->
+                items(visibleNotifications, key = { it.id }) { item ->
                     val isRead = item.id in readIds
                     val isHigh = item.priority.equals("high", ignoreCase = true)
                     val isUpdate = item.kind.equals("UPDATE", ignoreCase = true)
+                    val isEmergency = item.kind.equals("EMERGENCY", ignoreCase = true)
                     val canInstallItemApk = item.apkUrl.startsWith("https://") && item.apkVersionCode > BuildConfig.VERSION_CODE
                     Surface(
                         color = when {
+                            isEmergency -> Color(0xFFFEF2F2)
                             !isRead && isUpdate -> Color(0xFFECFEFF)
                             !isRead && isHigh -> CodeBihinColors.PrimaryBlueLight
                             !isRead -> Color(0xFFF0F9FF)
@@ -196,9 +215,19 @@ fun NotificationsScreen(
                                     item.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = if (isRead) FontWeight.Medium else FontWeight.Bold,
+                                    color = if (isEmergency) Color(0xFF991B1B) else CodeBihinColors.TextPrimary,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (isUpdate) {
+                                if (isEmergency) {
+                                    Surface(color = Color(0xFFDC2626), shape = RoundedCornerShape(8.dp)) {
+                                        Text(
+                                            "SOS",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else if (isUpdate) {
                                     Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(8.dp)) {
                                         Text(
                                             if (item.changesCount > 0) "${item.changesCount} CHG" else "UPDATE",
@@ -244,29 +273,34 @@ fun NotificationsScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = CodeBihinColors.TextSecondary
                                 )
-                                if (isRead) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isRead) {
                                         Icon(
                                             Icons.Filled.CheckCircle,
                                             contentDescription = "Read",
                                             tint = CodeBihinColors.PrimaryBlue,
                                             modifier = Modifier.size(14.dp)
                                         )
-                                        Text(
-                                            "Read",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = CodeBihinColors.PrimaryBlue
-                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("Read", style = MaterialTheme.typography.labelSmall, color = CodeBihinColors.PrimaryBlue)
+                                    } else {
+                                        TextButton(
+                                            onClick = { markRead(listOf(item.id)) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Mark read", style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
-                                } else {
-                                    TextButton(
-                                        onClick = { markRead(listOf(item.id)) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    IconButton(
+                                        onClick = { dismiss(listOf(item.id)) },
+                                        modifier = Modifier.size(30.dp)
                                     ) {
-                                        Text("Mark as read", style = MaterialTheme.typography.labelSmall)
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = "Delete notification",
+                                            tint = CodeBihinColors.DangerRed,
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                     }
                                 }
                             }

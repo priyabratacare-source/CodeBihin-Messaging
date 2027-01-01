@@ -203,6 +203,8 @@ sealed class AppDestination {
     data class DynamicPage(val screenId: String) : AppDestination()
     data object Status : AppDestination()
     data object WalkieTalkie : AppDestination()
+    data object OwnerControl : AppDestination()
+    data object SharedLocations : AppDestination()
 }
 
 // --- WhatsApp-Style Group Messaging Models ---

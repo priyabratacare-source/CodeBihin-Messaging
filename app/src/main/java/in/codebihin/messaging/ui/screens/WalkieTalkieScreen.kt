@@ -43,10 +43,12 @@ fun WalkieTalkieScreen(
     myUid: String,
     myName: String,
     walkieEnabled: Boolean = true,
+    isOwner: Boolean = false,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showEmergencyConfirm by remember { mutableStateOf(false) }
 
     var hasMicPerm by remember {
         mutableStateOf(
@@ -119,19 +121,26 @@ fun WalkieTalkieScreen(
         directory = runCatching { CodeBihinRepository.listApprovedDirectory() }.getOrDefault(emptyList())
     }
 
-    // Live polling loop for clips + active speaker status (100% Free Supabase)
-    LaunchedEffect(myUid) {
+    // Live polling loop with STRICT privacy isolation (Owner -> Specific User ONLY heard by that user!)
+    LaunchedEffect(myUid, isOwner) {
         while (true) {
             runCatching {
                 val now = System.currentTimeMillis()
                 val fetchedStatuses = WalkieApi.fetchStatuses()
-                liveSpeakers = fetchedStatuses.filter {
-                    it.isSpeaking && (now - it.updatedAtMs) < 15_000L &&
-                        (it.targetUid == myUid || it.targetUid == "ALL" || it.roomId == "control_room" || it.userId == myUid)
+                liveSpeakers = fetchedStatuses.filter { st ->
+                    val fresh = st.isSpeaking && (now - st.updatedAtMs) < 15_000L
+                    if (!fresh) return@filter false
+                    st.userId == myUid ||
+                        st.targetUid == myUid ||
+                        (st.targetType == "ALL" && st.targetUid == "ALL") ||
+                        isOwner
                 }
 
-                val fetchedClips = WalkieApi.fetchRecentClips(30).filter {
-                    it.targetUid == myUid || it.targetUid == "ALL" || it.roomId == "control_room" || it.senderUid == myUid
+                val fetchedClips = WalkieApi.fetchRecentClips(40).filter { clip ->
+                    clip.senderUid == myUid ||
+                        clip.targetUid == myUid ||
+                        (clip.targetType == "ALL" && clip.targetUid == "ALL") ||
+                        isOwner
                 }
                 if (!primed) {
                     seenClipIds = fetchedClips.map { it.id }.toSet()
@@ -444,6 +453,52 @@ fun WalkieTalkieScreen(
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { showEmergencyConfirm = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("EMERGENCY SOS ALERT (ALL USERS)", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (showEmergencyConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showEmergencyConfirm = false },
+                    title = { Text("Trigger Emergency Alert?") },
+                    text = { Text("This sends an urgent red alert with your name (and GPS location if enabled) to ALL CodeBihin users and the Owner Control Room immediately.") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showEmergencyConfirm = false
+                                scope.launch {
+                                    statusBanner = "🚨 Sending emergency alert to all users…"
+                                    val loc = runCatching { LocationTrackerHelper.getBestLocation(context) }.getOrNull()
+                                    val ok = runCatching {
+                                        OwnerUpdatesApi.triggerEmergencyAlert(
+                                            senderUid = myUid,
+                                            senderName = myName,
+                                            latitude = loc?.latitude,
+                                            longitude = loc?.longitude
+                                        )
+                                    }.getOrDefault(false)
+                                    statusBanner = if (ok) {
+                                        "🚨 Emergency alert sent to ALL users & Control Room!"
+                                    } else {
+                                        "Failed to send emergency alert. Check internet."
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White)
+                        ) { Text("SEND SOS NOW") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showEmergencyConfirm = false }) { Text("Cancel") }
+                    }
+                )
             }
 
             HorizontalDivider(color = CodeBihinColors.BorderLight)
