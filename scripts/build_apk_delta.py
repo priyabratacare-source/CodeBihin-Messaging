@@ -43,7 +43,7 @@ def build_delta(old_b: bytes, new_b: bytes) -> tuple[bytes, int, int]:
     data_bytes = 0
 
     def flush_lit():
-        nonlocal data_bytes
+        nonlocal raw, data_bytes
         if lit:
             raw.append(2)
             raw += struct.pack(">I", len(lit))
