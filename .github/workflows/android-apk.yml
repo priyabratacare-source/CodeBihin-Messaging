@@ -8,11 +8,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build & release low-size APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -40,10 +40,42 @@ jobs:
       - name: Run unit tests & build low-size release APK
         run: gradle --no-daemon testDebugUnitTest assembleRelease
 
-      - name: Upload low-size Release APK
+      - name: Prepare versioned APK metadata
+        id: meta
+        run: |
+          VER_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
+          VER_CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          APK_OUT="CodeBihin-Messaging-v${VER_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+          SIZE=$(stat -c%s "$APK_OUT")
+          SHA=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          echo "ver_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "ver_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "apk_file=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Prepared $APK_OUT ($SIZE bytes, sha256=$SHA)"
+
+      - name: Upload low-size Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CodeBihin-Messaging-lowsize-release
-          path: app/build/outputs/apk/release/app-release.apk
+          path: ${{ steps.meta.outputs.apk_file }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish direct APK to GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.meta.outputs.ver_name }}"
+          APK="${{ steps.meta.outputs.apk_file }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --target "$GITHUB_SHA" \
+              --title "CodeBihin Messaging $TAG (Build ${{ steps.meta.outputs.ver_code }})" \
+              --notes "Direct low-size release APK (armeabi-v7a + arm64-v8a, Infinix Smart 6 HD compatible, minSdk 23, targetSdk 35). Size: ${{ steps.meta.outputs.size_bytes }} bytes. SHA-256: ${{ steps.meta.outputs.sha256 }}"
+          fi
