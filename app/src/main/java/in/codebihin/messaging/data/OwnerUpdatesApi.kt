@@ -114,8 +114,15 @@ object OwnerUpdatesApi {
         }
     }
 
+    private val _platformFlagsFlow = MutableStateFlow<PlatformFlags?>(null)
+    val platformFlagsFlow: StateFlow<PlatformFlags?> = _platformFlagsFlow
+
+    fun emitPlatformFlags(flags: PlatformFlags) {
+        _platformFlagsFlow.value = flags
+    }
+
     suspend fun fetchLatestRelease(): AppReleaseInfo? = withContext(Dispatchers.IO) {
-        val url = "$baseUrl/rest/v1/app_releases?order=release_seq.desc&limit=1"
+        val url = "$baseUrl/rest/v1/app_releases?status=eq.PUBLISHED&order=release_seq.desc&limit=1"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8000
@@ -150,10 +157,93 @@ object OwnerUpdatesApi {
             changedParts = parts,
             configSnapshotJson = cfgObj?.toString().orEmpty(),
             screensSnapshotJson = scrArr?.toString().orEmpty(),
-            apkUrl = o.optString("apk_url", "").takeIf { it.startsWith("https://") }.orEmpty(),
+            apkUrl = normalizeApkUrl(o.optString("apk_url", "")),
             apkVersionCode = o.optInt("apk_version_code", 0),
             mandatory = o.optBoolean("mandatory", false),
             publishedAtMs = o.optLong("published_at_ms", 0L)
         )
+    }
+
+    data class PlatformFlags(
+        val internalLocationTracking: Boolean = false,
+        val screenshotProtection: Boolean = false,
+        val walkieEnabled: Boolean = true
+    )
+
+    fun normalizeApkUrl(raw: String): String {
+        val s = raw.trim()
+        if (!s.startsWith("https://")) return ""
+        val r1 = Regex("drive\\.google\\.com/file/d/([a-zA-Z0-9_-]+)").find(s)
+        if (r1 != null) return "https://drive.google.com/uc?export=download&id=${r1.groupValues[1]}"
+        val r2 = Regex("drive\\.google\\.com/open\\?id=([a-zA-Z0-9_-]+)").find(s)
+        if (r2 != null) return "https://drive.google.com/uc?export=download&id=${r2.groupValues[1]}"
+        return s
+    }
+
+    suspend fun reportDeviceHeartbeat(
+        userId: String,
+        displayName: String,
+        email: String,
+        online: Boolean = true,
+        locationStatus: String = "UNKNOWN",
+        locationError: String = ""
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        val now = System.currentTimeMillis()
+        val payload = JSONObject().apply {
+            put("user_id", userId)
+            put("display_name", displayName.ifBlank { email }.ifBlank { userId }.take(100))
+            put("email", email.take(160))
+            put("app_version_name", BuildConfig.VERSION_NAME.take(40))
+            put("app_version_code", BuildConfig.VERSION_CODE)
+            put("device_manufacturer", android.os.Build.MANUFACTURER.orEmpty().take(80))
+            put("device_model", android.os.Build.MODEL.orEmpty().take(100))
+            put("android_sdk", android.os.Build.VERSION.SDK_INT)
+            put("online", online)
+            put("location_status", locationStatus.take(30))
+            put("location_error", locationError.take(180))
+            put("last_seen_ms", now)
+            put("updated_at_ms", now)
+        }.toString()
+
+        val conn = (URL("$baseUrl/rest/v1/app_devices?on_conflict=user_id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+        }
+        try {
+            conn.outputStream.bufferedWriter().use { it.write(payload) }
+            conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun fetchPlatformFlags(): PlatformFlags? = withContext(Dispatchers.IO) {
+        val conn = (URL("$baseUrl/rest/v1/platform_flags?id=eq.global&limit=1").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext null
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            if (arr.length() == 0) return@withContext null
+            val o = arr.optJSONObject(0) ?: return@withContext null
+            PlatformFlags(
+                internalLocationTracking = o.optBoolean("internal_location_tracking", false),
+                screenshotProtection = o.optBoolean("screenshot_protection", false),
+                walkieEnabled = o.optBoolean("walkie_enabled", true)
+            )
+        } finally {
+            conn.disconnect()
+        }
     }
 }

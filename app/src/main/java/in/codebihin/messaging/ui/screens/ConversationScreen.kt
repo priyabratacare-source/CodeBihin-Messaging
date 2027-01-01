@@ -149,19 +149,16 @@ fun ConversationScreen(
     }
 
     fun shareLiveLocationNow() {
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val loc = runCatching {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            } else null
-        }.getOrNull()
-        if (loc == null) {
-            errorMsg = "Location unavailable. Turn on GPS and grant location permission."
-            return
-        }
         sending = true; errorMsg = ""
         scope.launch {
+            val loc = runCatching {
+                `in`.codebihin.messaging.data.LocationTrackerHelper.getBestLocation(context)
+            }.getOrNull()
+            if (loc == null) {
+                sending = false
+                errorMsg = "Location unavailable. Turn on GPS and allow location permission."
+                return@launch
+            }
             runCatching {
                 SupabaseHelper.upsertLiveLocation(
                     roomId = conversationId,
@@ -364,8 +361,8 @@ fun ConversationScreen(
                                         leadingIcon = { Icon(Icons.Filled.LocationOn, null) },
                                         onClick = {
                                             attachMenuExpanded = false
-                                            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                            if (hasFine) shareLiveLocationNow()
+                                            val hasLoc = `in`.codebihin.messaging.data.LocationTrackerHelper.hasLocationPermission(context)
+                                            if (hasLoc) shareLiveLocationNow()
                                             else locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                                         }
                                     )

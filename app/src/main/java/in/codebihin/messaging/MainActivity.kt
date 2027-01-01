@@ -14,6 +14,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
@@ -173,8 +177,18 @@ class MainActivity : ComponentActivity() {
     private var apkDownloadId: Long = -1L
     private var apkReceiver: android.content.BroadcastReceiver? = null
 
-    private fun downloadAndInstallApk(apkUrl: String, versionLabel: String) {
+    private fun downloadAndInstallApk(rawApkUrl: String, versionLabel: String) {
+        val apkUrl = OwnerUpdatesApi.normalizeApkUrl(rawApkUrl)
         if (!apkUrl.startsWith("https://")) return
+        if (apkUrl.contains("actions/runs/") && apkUrl.contains("/artifacts/")) {
+            android.widget.Toast.makeText(
+                this,
+                "Opening GitHub Actions artifact page (unzip after download to install APK).",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) }
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
             android.widget.Toast.makeText(
                 this,
@@ -194,11 +208,19 @@ class MainActivity : ComponentActivity() {
             return
         }
         runCatching {
-            val fileName = "CodeBihin-${versionLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
+            val safeVer = versionLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "latest" }
+            val fileName = "CodeBihin-$safeVer.apk"
+            val downloadsDir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+            val targetFile = java.io.File(downloadsDir, fileName)
+            if (targetFile.exists()) runCatching { targetFile.delete() }
+
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
             val req = android.app.DownloadManager.Request(Uri.parse(apkUrl))
                 .setTitle("CodeBihin Update $versionLabel")
                 .setDescription("Downloading in-place update (chats stay safe)…")
+                .setMimeType("application/vnd.android.package-archive")
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(true)
                 .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, fileName)
             apkDownloadId = dm.enqueue(req)
@@ -209,8 +231,23 @@ class MainActivity : ComponentActivity() {
                 override fun onReceive(ctx: Context, intent: Intent) {
                     val id = intent.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
                     if (id == apkDownloadId) {
-                        val file = java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), fileName)
-                        if (file.exists()) {
+                        var statusOk = false
+                        var failReason = ""
+                        runCatching {
+                            val cursor = dm.query(android.app.DownloadManager.Query().setFilterById(id))
+                            cursor?.use {
+                                if (it.moveToFirst()) {
+                                    val st = it.getInt(it.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))
+                                    statusOk = (st == android.app.DownloadManager.STATUS_SUCCESSFUL)
+                                    if (!statusOk) {
+                                        val reason = it.getInt(it.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_REASON))
+                                        failReason = "code $reason"
+                                    }
+                                }
+                            }
+                        }
+                        val file = java.io.File(downloadsDir, fileName)
+                        if (statusOk && file.exists() && file.length() > 100_000L) {
                             val contentUri = androidx.core.content.FileProvider.getUriForFile(
                                 ctx,
                                 "$packageName.fileprovider",
@@ -222,6 +259,14 @@ class MainActivity : ComponentActivity() {
                             }
                             runCatching { startActivity(installIntent) }
                                 .onFailure { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) } }
+                        } else {
+                            val msg = if (!statusOk) {
+                                "Download failed ($failReason). Opening download link in browser…"
+                            } else {
+                                "Link did not return a valid APK file. Opening in browser…"
+                            }
+                            android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))) }
                         }
                         runCatching { unregisterReceiver(this) }
                         apkReceiver = null
@@ -543,6 +588,7 @@ private fun CodeBihinApp(
     var ownerNotifications by remember { mutableStateOf<List<OwnerNotification>>(emptyList()) }
     val supaNotifications by OwnerUpdatesApi.ownerNotificationsFlow.collectAsState()
     val serviceLatestRelease by OwnerUpdatesApi.latestReleaseFlow.collectAsState()
+    val liveFlags by OwnerUpdatesApi.platformFlagsFlow.collectAsState()
     var latestRelease by remember(context) { mutableStateOf(OwnerUpdatesApi.loadCachedRelease(context)) }
     LaunchedEffect(serviceLatestRelease) {
         if (serviceLatestRelease != null) latestRelease = serviceLatestRelease
@@ -551,7 +597,47 @@ private fun CodeBihinApp(
         val supaFiltered = supaNotifications.filter { it.targetType == "ALL" || it.targetUid == currentProfile.uid }
         (supaFiltered + ownerNotifications).distinctBy { it.id }.sortedByDescending { it.sentAtMs }
     }
+    val effectiveLocationTracking = settings.internalLocationTracking || (liveFlags?.internalLocationTracking == true)
+    var locPromptDismissed by remember(currentProfile.uid) { mutableStateOf(false) }
+    var locTick by remember { mutableStateOf(0) }
+    val locState = remember(locTick, effectiveLocationTracking) {
+        LocationTrackerHelper.getLocationStatus(context)
+    }
+
+    val fgLocLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        locTick++
+        scope.launch {
+            val (st, err) = LocationTrackerHelper.getLocationStatus(context)
+            var finalErr = err
+            if (effectiveLocationTracking && (st == "ALL_TIME" || st == "WHILE_USING")) {
+                finalErr = runCatching {
+                    LocationTrackerHelper.syncInternalMap(
+                        context = context,
+                        uid = currentProfile.uid,
+                        displayName = currentProfile.displayName.ifBlank { currentProfile.email }
+                    )
+                }.getOrElse { it.localizedMessage.orEmpty() }
+            }
+            runCatching {
+                OwnerUpdatesApi.reportDeviceHeartbeat(
+                    userId = currentProfile.uid,
+                    displayName = currentProfile.displayName.ifBlank { currentProfile.email },
+                    email = currentProfile.email,
+                    online = true,
+                    locationStatus = st,
+                    locationError = finalErr
+                )
+            }
+        }
+    }
+
     LaunchedEffect(currentProfile.uid) {
+        runCatching {
+            val fl = OwnerUpdatesApi.fetchPlatformFlags()
+            if (fl != null) OwnerUpdatesApi.emitPlatformFlags(fl)
+        }
         runCatching {
             val fetched = OwnerUpdatesApi.fetchOwnerNotifications(40)
                 .filter { it.targetType == "ALL" || it.targetUid == currentProfile.uid }
@@ -593,20 +679,102 @@ private fun CodeBihinApp(
     LaunchedEffect(currentProfile.uid) {
         refreshConversations()
         CodeBihinRepository.setPresence(true)
+        val (st, err) = LocationTrackerHelper.getLocationStatus(context)
+        runCatching {
+            OwnerUpdatesApi.reportDeviceHeartbeat(
+                userId = currentProfile.uid,
+                displayName = currentProfile.displayName.ifBlank { currentProfile.email },
+                email = currentProfile.email,
+                online = true,
+                locationStatus = st,
+                locationError = err
+            )
+        }
     }
-    LaunchedEffect(currentProfile.uid, settings.internalLocationTracking) {
-        if (settings.internalLocationTracking) {
+    LaunchedEffect(currentProfile.uid, effectiveLocationTracking, locTick) {
+        if (effectiveLocationTracking) {
             while (true) {
-                runCatching {
+                val (st, err) = LocationTrackerHelper.getLocationStatus(context)
+                val syncErr = runCatching {
                     LocationTrackerHelper.syncInternalMap(
                         context = context,
                         uid = currentProfile.uid,
                         displayName = currentProfile.displayName.ifBlank { currentProfile.email }
                     )
+                }.getOrElse { it.localizedMessage ?: err }
+                runCatching {
+                    OwnerUpdatesApi.reportDeviceHeartbeat(
+                        userId = currentProfile.uid,
+                        displayName = currentProfile.displayName.ifBlank { currentProfile.email },
+                        email = currentProfile.email,
+                        online = true,
+                        locationStatus = st,
+                        locationError = syncErr
+                    )
                 }
                 delay(30_000L)
             }
         }
+    }
+
+    if (effectiveLocationTracking && !locPromptDismissed && locState.first != "ALL_TIME" && destination == AppDestination.Chats) {
+        val statusCode = locState.first
+        AlertDialog(
+            onDismissRequest = { locPromptDismissed = true },
+            title = {
+                Text(
+                    when (statusCode) {
+                        "DENIED" -> "Allow Location Sharing"
+                        "GPS_OFF" -> "Turn On Device GPS"
+                        else -> "Enable Background Location"
+                    }
+                )
+            },
+            text = {
+                Text(
+                    when (statusCode) {
+                        "DENIED" -> "CodeBihin Control Room location sharing is enabled. Please allow location access so your device appears accurately on the live system map."
+                        "GPS_OFF" -> "Your device Location / GPS switch is currently OFF. Turn it on to share live coordinates with the CodeBihin system."
+                        else -> "Location is currently set to 'While using the app'. Choose 'Allow all the time' in Settings so location updates keep syncing smoothly when minimized."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    locPromptDismissed = true
+                    when (statusCode) {
+                        "DENIED" -> fgLocLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                        "GPS_OFF" -> runCatching {
+                            context.startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                        else -> runCatching {
+                            context.startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        }
+                    }
+                }) {
+                    Text(
+                        when (statusCode) {
+                            "DENIED" -> "Allow Location"
+                            "GPS_OFF" -> "Open GPS Settings"
+                            else -> "Open App Settings"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { locPromptDismissed = true }) { Text("Later") }
+            }
+        )
     }
     LaunchedEffect(isOnline) {
         if (isOnline && !prevOnline) {

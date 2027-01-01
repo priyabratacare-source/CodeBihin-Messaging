@@ -318,22 +318,43 @@ class CodeBihinSyncService : Service() {
                     }
                 }
 
-                // 3D. Background internal_map location sync when Owner enables internalLocationTracking
+                // 3D. Report APK version + device heartbeat AND sync internal_map location
+                // Checks BOTH Supabase platform_flags (primary, reliable like Walkie-Talkie) AND Firestore systemSettings/global!
                 val nowLocMs = System.currentTimeMillis()
                 val lastLocSyncMs = prefs.getLong("last_internal_loc_ms_$uid", 0L)
                 if (nowLocMs - lastLocSyncMs >= 30_000L) {
                     prefs.edit().putLong("last_internal_loc_ms_$uid", nowLocMs).apply()
+                    val authUser = FirebaseAuth.getInstance().currentUser
+                    val displayName = authUser?.displayName?.takeIf { it.isNotBlank() }
+                        ?: authUser?.email?.takeIf { it.isNotBlank() }
+                        ?: uid
+                    val email = authUser?.email.orEmpty()
+                    val (locPermStatus, locPermErr) = LocationTrackerHelper.getLocationStatus(this@CodeBihinSyncService)
+                    var finalLocErr = locPermErr
                     runCatching {
-                        val sysSnap = com.google.android.gms.tasks.Tasks.await(
-                            db.collection("systemSettings").document("global").get()
-                        )
-                        val trackingOn = sysSnap.getBoolean("internalLocationTracking") ?: false
+                        val flags = OwnerUpdatesApi.fetchPlatformFlags()
+                        if (flags != null) OwnerUpdatesApi.emitPlatformFlags(flags)
+                        val trackingOn = flags?.internalLocationTracking ?: runCatching {
+                            val sysSnap = com.google.android.gms.tasks.Tasks.await(
+                                db.collection("systemSettings").document("global").get()
+                            )
+                            sysSnap.getBoolean("internalLocationTracking") ?: false
+                        }.getOrDefault(false)
                         if (trackingOn) {
-                            val name = FirebaseAuth.getInstance().currentUser?.displayName
-                                ?: FirebaseAuth.getInstance().currentUser?.email
-                                ?: uid
-                            LocationTrackerHelper.syncInternalMap(this@CodeBihinSyncService, uid, name)
+                            finalLocErr = LocationTrackerHelper.syncInternalMap(this@CodeBihinSyncService, uid, displayName)
                         }
+                    }.onFailure { err ->
+                        finalLocErr = err.localizedMessage?.take(160) ?: "Location sync failed"
+                    }
+                    runCatching {
+                        OwnerUpdatesApi.reportDeviceHeartbeat(
+                            userId = uid,
+                            displayName = displayName,
+                            email = email,
+                            online = true,
+                            locationStatus = locPermStatus,
+                            locationError = finalLocErr
+                        )
                     }
                 }
 

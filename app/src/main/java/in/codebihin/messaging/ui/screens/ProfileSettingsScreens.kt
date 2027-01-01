@@ -1183,6 +1183,7 @@ private fun PolicyParagraph(title: String, body: String) {
 
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     Scaffold(
         containerColor = Color.White,
         topBar = { SimpleBackTopBar("About CodeBihin", onBack = onBack) }
@@ -1201,7 +1202,27 @@ fun AboutScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             InfoBanner("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Package: in.codebihin.messaging")
             Text("Official Support: ${BuildConfig.SUPPORT_EMAIL}", style = MaterialTheme.typography.bodySmall)
-            Text("Note: Voice and video calling are intentionally excluded from Release 1.0.", style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
+            Text("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})", style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    val latestApk = `in`.codebihin.messaging.data.OwnerUpdatesApi.latestReleaseFlow.value?.apkUrl.orEmpty()
+                    val shareText = buildString {
+                        append("Join me on CodeBihin Messaging (v${BuildConfig.VERSION_NAME})!\n")
+                        if (latestApk.startsWith("https://")) append("Android APK: $latestApk\n")
+                        append("Web Messaging: https://priyabratacare-source.github.io/CodeBihin-Owner/chat.html")
+                    }
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "CodeBihin Messaging App")
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(share, "Share CodeBihin App")) }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = CodeBihinColors.PrimaryBlue)
+            ) {
+                Text("Share CodeBihin App & Link")
+            }
         }
     }
 }
