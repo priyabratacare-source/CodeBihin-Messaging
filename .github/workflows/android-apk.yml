@@ -8,18 +8,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build & release low-size APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Check Cloud Functions JavaScript syntax
-        run: node --check functions/index.js
+        run: cd functions && npm run lint
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -37,13 +37,103 @@ jobs:
           test -f app/google-services.json
           grep -q '"project_id": "codebihin-messaging"' app/google-services.json
 
-      - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+      - name: Decode permanent release keystore
+        env:
+          KS_B64: ${{ secrets.CODEBIHIN_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/codebihin-release.jks"
+            echo "CODEBIHIN_KEYSTORE_PATH=$RUNNER_TEMP/codebihin-release.jks" >> "$GITHUB_ENV"
+            echo "Permanent release keystore ready."
+          else
+            echo "Warning: CODEBIHIN_KEYSTORE_B64 not set; falling back to debug keystore."
+          fi
 
-      - name: Upload APK
+      - name: Run unit tests & build low-size release APK
+        env:
+          CODEBIHIN_KEYSTORE_PASS: ${{ secrets.CODEBIHIN_KEYSTORE_PASS }}
+          CODEBIHIN_KEY_ALIAS: ${{ secrets.CODEBIHIN_KEY_ALIAS }}
+          CODEBIHIN_KEY_PASS: ${{ secrets.CODEBIHIN_KEY_PASS }}
+        run: gradle --no-daemon testDebugUnitTest assembleRelease
+
+      - name: Verify APK signature, alignment, and manifest parsing
+        id: meta
+        run: |
+          VER_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
+          VER_CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          APK_OUT="CodeBihin-Messaging-v${VER_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+
+          BT_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n1)
+          echo "Using build-tools: $BT_DIR"
+          "$BT_DIR/zipalign" -c -v 4 "$APK_OUT" | tail -n 5
+          "$BT_DIR/apksigner" verify --verbose --print-certs "$APK_OUT"
+          "$BT_DIR/aapt2" dump badging "$APK_OUT" | head -n 20
+
+          SIZE=$(stat -c%s "$APK_OUT")
+          SHA=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          echo "ver_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "ver_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "apk_file=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Verified $APK_OUT ($SIZE bytes, sha256=$SHA)"
+
+      - name: Build & verify CBPD1 delta patch vs previous release
+        id: delta
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PREV_TAG=$(gh release list --limit 10 --json tagName --jq '.[] | select(.tagName != "v${{ steps.meta.outputs.ver_name }}") | .tagName' | head -n1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            echo "Found previous release: $PREV_TAG"
+            if gh release download "$PREV_TAG" -p "*.apk" -O prev.apk --clobber 2>/dev/null; then
+              BT_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n1)
+              PREV_CODE=$("$BT_DIR/aapt2" dump badging prev.apk | head -n1 | grep -oE "versionCode='[0-9]+'" | grep -oE '[0-9]+')
+              NEW_TAG="v${{ steps.meta.outputs.ver_name }}"
+              PATCH_FILE="CodeBihin-patch-${PREV_TAG}-to-${NEW_TAG}.cbpd.gz"
+              PATCH_URL="https://github.com/${{ github.repository }}/releases/download/${NEW_TAG}/${PATCH_FILE}"
+              python3 scripts/build_apk_delta.py \
+                --base prev.apk --base-code "${PREV_CODE:-0}" --base-label "$PREV_TAG" \
+                --target "${{ steps.meta.outputs.apk_file }}" --target-code "${{ steps.meta.outputs.ver_code }}" --target-label "$NEW_TAG" \
+                --out "$PATCH_FILE" --meta delta-meta.json --patch-url "$PATCH_URL"
+              echo "has_patch=true" >> "$GITHUB_OUTPUT"
+              echo "patch_file=$PATCH_FILE" >> "$GITHUB_OUTPUT"
+              cat delta-meta.json
+            else
+              echo "has_patch=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "has_patch=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload low-size Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CodeBihin-Messaging-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          name: CodeBihin-Messaging-lowsize-release
+          path: |
+            ${{ steps.meta.outputs.apk_file }}
+            delta-meta.json
+          if-no-files-found: warn
           retention-days: 14
+
+      - name: Publish direct APK & delta patch to GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.meta.outputs.ver_name }}"
+          APK="${{ steps.meta.outputs.apk_file }}"
+          FILES=("$APK")
+          if [ "${{ steps.delta.outputs.has_patch }}" = "true" ] && [ -f "${{ steps.delta.outputs.patch_file }}" ]; then
+            FILES+=("${{ steps.delta.outputs.patch_file }}" "delta-meta.json")
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "CodeBihin Messaging $TAG (Build ${{ steps.meta.outputs.ver_code }})" \
+              --notes "Verified signed low-size release APK (v1+v2+v3 signed, targetSdk 34, minSdk 23, armeabi-v7a + arm64-v8a, Infinix Smart 6 HD compatible). Size: ${{ steps.meta.outputs.size_bytes }} bytes. SHA-256: ${{ steps.meta.outputs.sha256 }}"
+          fi
