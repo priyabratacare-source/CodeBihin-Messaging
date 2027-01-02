@@ -35,7 +35,6 @@ class GroupRepository(
         val groupRef = db.collection("groups").document()
         val groupId = groupRef.id
         val now = System.currentTimeMillis()
-        val memberIds = (listOf(uid) + selectedMembers.map { it.uid }).distinct()
 
         val groupData = mapOf(
             "groupId" to groupId,
@@ -44,8 +43,8 @@ class GroupRepository(
             "photoUrl" to "",
             "ownerId" to uid,
             "privacy" to privacy,
-            "memberIds" to memberIds,
-            "memberCount" to memberIds.size,
+            "memberIds" to listOf(uid),
+            "memberCount" to 1,
             "messagePermission" to "EVERYONE",
             "infoPermission" to "ADMINS_ONLY",
             "inviteLinkEnabled" to true,
@@ -56,10 +55,11 @@ class GroupRepository(
             "createdAtMs" to now,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        groupRef.set(groupData).await()
-
-        // Creator becomes OWNER + first Admin
-        groupRef.collection("members").document(uid).set(
+        // Atomic 2-doc creation: group with [creator] + OWNER member doc (stays well below 20-lookup batch limit)
+        val createBatch = db.batch()
+        createBatch.set(groupRef, groupData)
+        createBatch.set(
+            groupRef.collection("members").document(uid),
             mapOf(
                 "userId" to uid,
                 "displayName" to creatorName.ifBlank { "Owner" },
@@ -70,32 +70,22 @@ class GroupRepository(
                 "restricted" to false,
                 "joinedAtMs" to now
             )
-        ).await()
+        )
+        createBatch.commit().await()
 
-        // Add selected members
-        val batch = db.batch()
-        for (member in selectedMembers) {
-            if (member.uid == uid) continue
-            val mRef = groupRef.collection("members").document(member.uid)
-            batch.set(
-                mRef,
-                mapOf(
-                    "userId" to member.uid,
-                    "displayName" to member.displayName,
-                    "photoUrl" to "",
-                    "role" to GroupRole.MEMBER.raw,
-                    "status" to "ACTIVE",
-                    "muted" to false,
-                    "restricted" to false,
-                    "joinedAtMs" to now
-                )
-            )
-        }
-        batch.commit().await()
-
-        // System welcome message
+        // System welcome message + audit
         sendMessage(groupId, "Group \"$cleanName\" created by $creatorName", creatorName, messageType = "SYSTEM")
         logAudit(groupId, "GROUP_CREATED", uid, "Created group $cleanName")
+
+        // Add selected members individually in atomic 2-doc batches (member doc + group memberIds/memberCount/lastMemberOpUid)
+        val addedIds = mutableListOf(uid)
+        for (member in selectedMembers) {
+            if (member.uid == uid || member.uid in addedIds) continue
+            runCatching {
+                addMember(groupId, member)
+                addedIds.add(member.uid)
+            }
+        }
 
         return GroupItem(
             groupId = groupId,
@@ -104,8 +94,8 @@ class GroupRepository(
             ownerId = uid,
             createdAtMs = now,
             privacy = privacy,
-            memberCount = memberIds.size,
-            memberIds = memberIds,
+            memberCount = addedIds.size,
+            memberIds = addedIds,
             lastMessagePreview = "Group created",
             lastMessageAtMs = now
         )
@@ -118,6 +108,7 @@ class GroupRepository(
             .whereArrayContains("memberIds", uid)
             .get().await()
         return snap.documents.mapNotNull { doc ->
+            if (doc.getBoolean("deleted") == true) return@mapNotNull null
             GroupItem(
                 groupId = doc.id,
                 name = doc.getString("name").orEmpty(),
@@ -239,7 +230,9 @@ class GroupRepository(
                 mapOf(
                     "deletedForEveryone" to true,
                     "text" to "This message was deleted",
-                    "mediaUrl" to ""
+                    "mediaUrl" to "",
+                    "latitude" to null,
+                    "longitude" to null
                 )
             ).await()
     }
@@ -281,7 +274,9 @@ class GroupRepository(
         val mRef = gRef.collection("members").document(user.uid)
         val existing = mRef.get().await()
         if (existing.exists()) return
-        mRef.set(
+        val batch = db.batch()
+        batch.set(
+            mRef,
             mapOf(
                 "userId" to user.uid,
                 "displayName" to user.displayName,
@@ -292,14 +287,17 @@ class GroupRepository(
                 "restricted" to false,
                 "joinedAtMs" to System.currentTimeMillis()
             )
-        ).await()
-        gRef.update(
+        )
+        batch.update(
+            gRef,
             mapOf(
                 "memberIds" to FieldValue.arrayUnion(user.uid),
                 "memberCount" to FieldValue.increment(1),
+                "lastMemberOpUid" to user.uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-        ).await()
+        )
+        batch.commit().await()
         logAudit(groupId, "MEMBER_ADDED", user.uid, "Added ${user.displayName}")
     }
 
@@ -324,16 +322,20 @@ class GroupRepository(
 
     suspend fun removeMember(groupId: String, targetUid: String) {
         val gRef = db.collection("groups").document(groupId)
-        // Log & update parent memberIds BEFORE deleting membership doc so non-admin self-leave succeeds under Firestore rules
+        // Log audit BEFORE atomic 2-doc batch so non-admin self-leave succeeds under Firestore rules
         logAudit(groupId, if (targetUid == myUid) "MEMBER_LEFT" else "MEMBER_REMOVED", targetUid, if (targetUid == myUid) "Left group" else "Removed from group")
-        gRef.update(
-            mapOf(
-                "memberIds" to FieldValue.arrayRemove(targetUid),
-                "memberCount" to FieldValue.increment(-1),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
-        gRef.collection("members").document(targetUid).delete().await()
+        val updates = mutableMapOf<String, Any>(
+            "memberIds" to FieldValue.arrayRemove(targetUid),
+            "memberCount" to FieldValue.increment(-1),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (targetUid != myUid) {
+            updates["lastMemberOpUid"] = targetUid
+        }
+        val batch = db.batch()
+        batch.update(gRef, updates)
+        batch.delete(gRef.collection("members").document(targetUid))
+        batch.commit().await()
     }
 
     suspend fun reportGroup(groupId: String, reason: String) {
@@ -353,7 +355,9 @@ class GroupRepository(
     }
 
     suspend fun deleteGroup(groupId: String) {
-        db.collection("groups").document(groupId).delete().await()
+        db.collection("groups").document(groupId)
+            .update(mapOf("deleted" to true, "updatedAt" to FieldValue.serverTimestamp()))
+            .await()
     }
 
     suspend fun createInviteLink(groupId: String): String {

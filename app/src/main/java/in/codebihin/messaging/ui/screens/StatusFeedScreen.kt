@@ -96,13 +96,23 @@ fun StatusFeedScreen(
         if (uri != null) pickedImageUri = uri
     }
 
-    DisposableEffect(Unit) {
-        val reg = db.collection("statuses").addSnapshotListener { snap, _ ->
-            val now = System.currentTimeMillis()
-            statuses = snap?.documents?.mapNotNull { d ->
+    var viewerCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var viewedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    DisposableEffect(myUid) {
+        if (myUid.isBlank()) {
+            onDispose {}
+        } else {
+            val byId = linkedMapOf<String, StatusPost>()
+            fun emitMerged() {
+                val now = System.currentTimeMillis()
+                statuses = byId.values
+                    .filter { it.expiresAtMs == 0L || it.expiresAtMs > now }
+                    .sortedByDescending { it.createdAtMs }
+            }
+            fun parseDoc(d: com.google.firebase.firestore.DocumentSnapshot): StatusPost {
                 val exp = d.getLong("expiresAtMs") ?: 0L
-                if (exp in 1..now) return@mapNotNull null
-                StatusPost(
+                return StatusPost(
                     id = d.id,
                     uid = d.getString("uid").orEmpty(),
                     displayName = d.getString("displayName").orEmpty(),
@@ -113,13 +123,43 @@ fun StatusFeedScreen(
                     musicTitle = d.getString("musicTitle").orEmpty(),
                     musicArtist = d.getString("musicArtist").orEmpty(),
                     musicUrl = d.getString("musicUrl").orEmpty(),
-                    viewers = (d.get("viewers") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    viewers = emptyList(),
                     createdAtMs = d.getLong("createdAtMs") ?: 0L,
                     expiresAtMs = exp
                 )
-            }?.sortedByDescending { it.createdAtMs } ?: emptyList()
+            }
+            val ownIds = mutableSetOf<String>()
+            val sharedIds = mutableSetOf<String>()
+            val regOwn = db.collection("statuses")
+                .whereEqualTo("uid", myUid)
+                .addSnapshotListener { snap, _ ->
+                    ownIds.forEach { if (it !in sharedIds) byId.remove(it) }
+                    ownIds.clear()
+                    snap?.documents?.forEach { d ->
+                        if (d.getBoolean("deleted") != true) {
+                            ownIds.add(d.id)
+                            byId[d.id] = parseDoc(d)
+                        }
+                    }
+                    emitMerged()
+                }
+            val regShared = db.collection("statusInbox")
+                .document(myUid)
+                .collection("items")
+                .addSnapshotListener { snap, _ ->
+                    sharedIds.forEach { if (it !in ownIds) byId.remove(it) }
+                    sharedIds.clear()
+                    snap?.documents?.forEach { d ->
+                        sharedIds.add(d.id)
+                        byId[d.id] = parseDoc(d)
+                    }
+                    emitMerged()
+                }
+            onDispose {
+                regOwn.remove()
+                regShared.remove()
+            }
         }
-        onDispose { reg.remove() }
     }
 
     Scaffold(
@@ -193,7 +233,7 @@ fun StatusFeedScreen(
                             )
                             if (st.uid == myUid) {
                                 IconButton(onClick = {
-                                    scope.launch { runCatching { db.collection("statuses").document(st.id).delete().await() } }
+                                    scope.launch { runCatching { db.collection("statuses").document(st.id).update("deleted", true).await() } }
                                 }) {
                                     Icon(Icons.Filled.Delete, "Delete", tint = CodeBihinColors.DangerRed)
                                 }
@@ -341,22 +381,48 @@ fun StatusFeedScreen(
                                 }
                                 val now = System.currentTimeMillis()
                                 val track = selectedTrack
-                                db.collection("statuses").add(
-                                    mapOf(
-                                        "uid" to myUid,
-                                        "displayName" to myName,
-                                        "type" to if (uploadedUrl.isNotBlank()) "IMAGE" else "TEXT",
-                                        "text" to statusText.trim(),
-                                        "bgColor" to pickedBg,
-                                        "mediaUrl" to uploadedUrl,
-                                        "musicTitle" to (track?.title ?: ""),
-                                        "musicArtist" to (track?.artist ?: ""),
-                                        "musicUrl" to (track?.previewUrl ?: ""),
-                                        "viewers" to listOf(myUid),
-                                        "createdAtMs" to now,
-                                        "expiresAtMs" to (now + 86_400_000L)
-                                    )
-                                ).await()
+                                val statusPayload = mapOf(
+                                    "uid" to myUid,
+                                    "displayName" to myName,
+                                    "type" to if (uploadedUrl.isNotBlank()) "IMAGE" else "TEXT",
+                                    "text" to statusText.trim(),
+                                    "bgColor" to pickedBg,
+                                    "mediaUrl" to uploadedUrl,
+                                    "musicTitle" to (track?.title ?: ""),
+                                    "musicArtist" to (track?.artist ?: ""),
+                                    "musicUrl" to (track?.previewUrl ?: ""),
+                                    "createdAtMs" to now,
+                                    "expiresAtMs" to (now + 86_400_000L)
+                                )
+                                val statusRef = db.collection("statuses").document()
+                                statusRef.set(statusPayload).await()
+                                val blockedUids = runCatching {
+                                    db.collection("userBlocks")
+                                        .whereEqualTo("blockerUid", myUid)
+                                        .get().await()
+                                        .documents
+                                        .filter { it.getBoolean("active") == true }
+                                        .mapNotNull { it.getString("blockedUid") }
+                                        .toSet()
+                                }.getOrDefault(emptySet())
+                                val approvedUids = runCatching {
+                                    db.collection("publicProfiles")
+                                        .whereEqualTo("accountStatus", "APPROVED")
+                                        .get().await()
+                                        .documents
+                                        .map { it.id }
+                                }.getOrDefault(emptyList())
+                                for (viewerUid in approvedUids.distinct()) {
+                                    if (viewerUid == myUid || viewerUid in blockedUids) continue
+                                    runCatching {
+                                        db.collection("statusInbox")
+                                            .document(viewerUid)
+                                            .collection("items")
+                                            .document(statusRef.id)
+                                            .set(statusPayload)
+                                            .await()
+                                    }
+                                }
                             }.onSuccess {
                                 statusText = ""
                                 pickedImageUri = null
@@ -380,6 +446,31 @@ fun StatusFeedScreen(
         var muted by remember { mutableStateOf(false) }
         var mp by remember { mutableStateOf<MediaPlayer?>(null) }
 
+        LaunchedEffect(st.id) {
+            if (st.uid == myUid) {
+                runCatching {
+                    val cnt = db.collection("statuses").document(st.id)
+                        .collection("viewers")
+                        .whereEqualTo("authorUid", myUid)
+                        .get().await().size()
+                    viewerCounts = viewerCounts + (st.id to cnt)
+                }
+            } else if (myUid.isNotBlank() && st.id !in viewedIds) {
+                runCatching {
+                    db.collection("statuses").document(st.id)
+                        .collection("viewers").document(myUid)
+                        .set(
+                            mapOf(
+                                "viewerUid" to myUid,
+                                "authorUid" to st.uid,
+                                "viewedAtMs" to System.currentTimeMillis()
+                            )
+                        )
+                        .await()
+                    viewedIds = viewedIds + st.id
+                }
+            }
+        }
         LaunchedEffect(st.mediaUrl) {
             if (st.mediaUrl.startsWith("https://")) {
                 bmp = withContext(Dispatchers.IO) {
@@ -469,7 +560,8 @@ fun StatusFeedScreen(
                             )
                         }
                     }
-                    Text("Posted ${formatTimestamp(st.createdAtMs)} • ${st.viewers.size} views", style = MaterialTheme.typography.labelSmall)
+                    val metaSuffix = if (st.uid == myUid) " • ${viewerCounts[st.id] ?: 0} views" else ""
+                    Text("Posted ${formatTimestamp(st.createdAtMs)}$metaSuffix", style = MaterialTheme.typography.labelSmall)
                 }
             },
             confirmButton = { TextButton(onClick = { viewingStatus = null }) { Text("Close") } }
