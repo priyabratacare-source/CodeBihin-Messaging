@@ -183,9 +183,13 @@ fun ContactsScreen(
                             AvatarCircle(name = user.displayName, size = 46.dp, online = user.online)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
+                                val uIsOwner = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = user.uid)
                                 `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
                                     name = user.displayName,
-                                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = user.uid),
+                                    showBadge = uIsOwner || user.verified,
+                                    isOwnerBadge = uIsOwner,
+                                    verifiedReason = user.verifiedReason,
+                                    verifiedAtMs = user.verifiedAtMs,
                                     style = MaterialTheme.typography.titleMedium,
                                     badgeSize = 15.dp
                                 )

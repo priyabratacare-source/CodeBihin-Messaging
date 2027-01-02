@@ -4,9 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -32,6 +36,7 @@ import `in`.codebihin.messaging.ui.components.EmptyPlaceholder
 import `in`.codebihin.messaging.ui.components.OwnerIdentity
 import `in`.codebihin.messaging.ui.components.OwnerNameWithBadge
 import `in`.codebihin.messaging.ui.components.SimpleBackTopBar
+import `in`.codebihin.messaging.ui.components.VerifiedUsersCache
 import `in`.codebihin.messaging.ui.components.formatTimestamp
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
 import kotlinx.coroutines.delay
@@ -39,7 +44,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.*
+
+private const val MOBILE_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
 private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val r = 6371.0
@@ -49,8 +59,16 @@ private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double):
     return r * 2 * atan2(sqrt(a), sqrt(1 - a))
 }
 
-private fun formatDist(km: Double): String =
-    if (km < 1.0) "${(km * 1000).roundToInt()} m" else String.format("%.2f km", km)
+private fun formatDist(km: Double): String {
+    val meters = (km * 1000.0).roundToInt()
+    return if (meters < 1000) "$meters m"
+    else "${NumberFormat.getIntegerInstance(Locale.US).format(meters)} m (${String.format(Locale.US, "%.2f", km)} km)"
+}
+
+private fun formatEta(km: Double, speedKmh: Double): String {
+    val mins = ((km / speedKmh) * 60.0).roundToInt().coerceAtLeast(1)
+    return if (mins < 60) "${mins}m" else "${mins / 60}h ${mins % 60}m"
+}
 
 private data class TrackedMapUser(
     val uid: String,
@@ -68,64 +86,166 @@ private val LEAFLET_MAP_HTML = """
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<meta name="referrer" content="no-referrer-when-downgrade"/>
+<link id="lf-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css"/>
+<script id="lf-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
 <style>
-  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#e2e8f0;font-family:sans-serif;}
-  .cb-dot-blue{width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 5px rgba(37,99,235,0.28),0 2px 6px rgba(0,0,0,0.3);}
-  .cb-dot-red{width:18px;height:18px;border-radius:50%;background:#dc2626;border:3px solid #fff;box-shadow:0 0 0 5px rgba(220,38,38,0.26),0 2px 6px rgba(0,0,0,0.3);}
-  .leaflet-popup-content{font-size:12.5px;line-height:1.35;}
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#dbeafe;font-family:-apple-system,Roboto,sans-serif;overflow:hidden;}
+  .cb-dot-blue{width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,0.28),0 2px 6px rgba(0,0,0,0.3);animation:cbPulse 2s infinite;}
+  .cb-dot-red{width:18px;height:18px;border-radius:50%;background:#dc2626;border:3px solid #fff;box-shadow:0 0 0 6px rgba(220,38,38,0.26),0 2px 6px rgba(0,0,0,0.3);}
+  @keyframes cbPulse{0%{box-shadow:0 0 0 0 rgba(37,99,235,0.55),0 2px 6px rgba(0,0,0,0.3);}70%{box-shadow:0 0 0 12px rgba(37,99,235,0),0 2px 6px rgba(0,0,0,0.3);}100%{box-shadow:0 0 0 0 rgba(37,99,235,0),0 2px 6px rgba(0,0,0,0.3);}}
+  .cb-ride-label{background:#0b4447;color:#5eead4;font-weight:700;font-size:11px;padding:3px 9px;border-radius:999px;border:1.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.28);white-space:nowrap;}
+  .leaflet-popup-content{font-size:12.5px;line-height:1.38;}
+  .cb-fallback-msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;color:#334155;font-size:13px;background:#e2e8f0;}
 </style>
 </head>
 <body>
 <div id="map"></div>
 <script>
-  var map, layer, meMarker, markersByUid = {}, fittedOnce = false;
-  function init(){
-    if (!window.L) {
-      document.getElementById('map').innerHTML = '<div style="padding:18px;text-align:center;color:#475569;font-size:13px">Map tiles unavailable offline — live distance cards below still work.</div>';
-      return;
+  var map, markerLayer, rideLayer, currentBaseLayer, fallbackBaseLayer, meMarker, markersByUid = {}, fittedOnce = false, activeStyle = 'street', tileErrorCount = 0;
+
+  function makeBaseLayer(style) {
+    if (style === 'sat') {
+      return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 19, crossOrigin: true, attribution: 'Esri Satellite'
+      });
     }
-    map = L.map('map', { zoomControl: true }).setView([22.57, 88.36], 5);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OSM' }).addTo(map);
-    layer = L.layerGroup().addTo(map);
+    if (style === 'light') {
+      return L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+        subdomains: 'abcd', maxZoom: 20, crossOrigin: true, attribution: '© CartoDB'
+      });
+    }
+    return L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd', maxZoom: 20, crossOrigin: true, attribution: '© CartoDB'
+    });
   }
-  init();
+
+  function attachFallback(layer) {
+    layer.on('tileerror', function() {
+      tileErrorCount++;
+      if (tileErrorCount >= 4 && !fallbackBaseLayer && activeStyle !== 'sat') {
+        fallbackBaseLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 19, crossOrigin: true, attribution: 'Esri Streets'
+        }).addTo(map);
+      }
+    });
+  }
+
+  function bootMap() {
+    if (!window.L) return false;
+    if (map) return true;
+    map = L.map('map', { zoomControl: true, preferCanvas: true }).setView([22.5726, 88.3639], 5);
+    currentBaseLayer = makeBaseLayer(activeStyle);
+    attachFallback(currentBaseLayer);
+    currentBaseLayer.addTo(map);
+    markerLayer = L.layerGroup().addTo(map);
+    rideLayer = L.layerGroup().addTo(map);
+    setTimeout(function(){ map.invalidateSize(); }, 250);
+    setTimeout(function(){ map.invalidateSize(); }, 750);
+    return true;
+  }
+
+  function loadFallbackCdn() {
+    if (window.L) { bootMap(); return; }
+    var c = document.createElement('link');
+    c.rel = 'stylesheet';
+    c.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
+    document.head.appendChild(c);
+    var s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+    s.onload = function(){ bootMap(); };
+    s.onerror = function(){
+      document.getElementById('map').innerHTML = '<div class="cb-fallback-msg">Map engine could not load. Check internet connection and tap Reload.</div>';
+    };
+    document.head.appendChild(s);
+  }
+
+  if (!bootMap()) {
+    setTimeout(loadFallbackCdn, 900);
+  }
+
   function esc(s){ return String(s||'').replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-  window.cbUpdateMap = function(meJson, usersJson, forceFit){
+
+  window.cbSetStyle = function(style) {
+    activeStyle = style || 'street';
     if (!map || !window.L) return;
-    var me = meJson ? JSON.parse(meJson) : null;
+    if (currentBaseLayer) map.removeLayer(currentBaseLayer);
+    if (fallbackBaseLayer) { map.removeLayer(fallbackBaseLayer); fallbackBaseLayer = null; }
+    tileErrorCount = 0;
+    currentBaseLayer = makeBaseLayer(activeStyle);
+    attachFallback(currentBaseLayer);
+    currentBaseLayer.addTo(map);
+    currentBaseLayer.bringToBack();
+  };
+
+  window.cbInvalidate = function() {
+    if (map) {
+      setTimeout(function(){ map.invalidateSize(); }, 180);
+      setTimeout(function(){ map.invalidateSize(); }, 420);
+    }
+  };
+
+  window.cbUpdateMap = function(meJson, usersJson, forceFit){
+    if (!bootMap()) return;
+    var me = meJson && meJson !== 'null' ? JSON.parse(meJson) : null;
     var users = usersJson ? JSON.parse(usersJson) : [];
-    layer.clearLayers();
+    markerLayer.clearLayers();
     markersByUid = {};
     var bounds = [];
     if (me && typeof me.lat === 'number' && typeof me.lon === 'number') {
       var blueIcon = L.divIcon({ className: '', html: '<div class="cb-dot-blue"></div>', iconSize: [24,24], iconAnchor: [12,12] });
-      meMarker = L.marker([me.lat, me.lon], { icon: blueIcon }).addTo(layer).bindPopup('<b style="color:#2563eb">● My Location (You)</b><br/>' + me.lat.toFixed(5) + ', ' + me.lon.toFixed(5));
+      meMarker = L.marker([me.lat, me.lon], { icon: blueIcon }).addTo(markerLayer)
+        .bindPopup('<b style="color:#2563eb">● My Location (You)</b><br/>' + me.lat.toFixed(5) + ', ' + me.lon.toFixed(5));
       bounds.push([me.lat, me.lon]);
     }
     users.forEach(function(u){
       if (typeof u.lat !== 'number' || typeof u.lon !== 'number') return;
       var redIcon = L.divIcon({ className: '', html: '<div class="cb-dot-red"></div>', iconSize: [24,24], iconAnchor: [12,12] });
-      var badge = u.isOwner ? ' <span style="color:#1d9bf0">✓</span>' : '';
-      var distHtml = u.dist ? '<br/><b>' + esc(u.dist) + ' away</b>' : '';
-      var m = L.marker([u.lat, u.lon], { icon: redIcon }).addTo(layer).bindPopup('<b style="color:#dc2626">● ' + esc(u.name) + badge + '</b>' + distHtml + '<br/>' + u.lat.toFixed(5) + ', ' + u.lon.toFixed(5));
+      var badge = u.isOwner ? ' <span style="color:#f59e0b">★</span>' : (u.verified ? ' <span style="color:#1d9bf0">✓</span>' : '');
+      var distHtml = u.dist ? '<br/><b style="color:#0b4447">' + esc(u.dist) + ' away</b>' : '';
+      var m = L.marker([u.lat, u.lon], { icon: redIcon }).addTo(markerLayer)
+        .bindPopup('<b style="color:#dc2626">● ' + esc(u.name) + badge + '</b>' + distHtml + '<br/>' + u.lat.toFixed(5) + ', ' + u.lon.toFixed(5));
       markersByUid[u.uid] = m;
       bounds.push([u.lat, u.lon]);
     });
     if (bounds.length && (!fittedOnce || forceFit)) {
-      try { map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 }); fittedOnce = true; } catch(e){}
+      try {
+        if (bounds.length === 1) map.setView(bounds[0], 15);
+        else map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+        fittedOnce = true;
+      } catch(e){}
     }
   };
+
+  window.cbSetRideTarget = function(meJson, targetJson, distLabel) {
+    if (!bootMap() || !rideLayer) return;
+    rideLayer.clearLayers();
+    var me = meJson && meJson !== 'null' ? JSON.parse(meJson) : null;
+    var tgt = targetJson && targetJson !== 'null' ? JSON.parse(targetJson) : null;
+    if (!me || !tgt) return;
+    var p1 = [me.lat, me.lon];
+    var p2 = [tgt.lat, tgt.lon];
+    L.polyline([p1, p2], { color: '#0284c7', weight: 5, opacity: 0.9, dashArray: '10,8' }).addTo(rideLayer);
+    var mid = [(me.lat + tgt.lat) / 2, (me.lon + tgt.lon) / 2];
+    var labelIcon = L.divIcon({ className: '', html: '<div class="cb-ride-label">🏁 ' + esc(distLabel || '') + '</div>', iconAnchor: [48, 12] });
+    L.marker(mid, { icon: labelIcon, interactive: false }).addTo(rideLayer);
+    try { map.fitBounds([p1, p2], { padding: [52, 52], maxZoom: 17 }); } catch(e){}
+  };
+
+  window.cbClearRide = function() {
+    if (rideLayer) rideLayer.clearLayers();
+  };
+
   window.cbFocusUser = function(uid, lat, lon){
     if (!map) return;
-    map.flyTo([lat, lon], 15, { duration: 0.6 });
-    setTimeout(function(){ if (markersByUid[uid]) markersByUid[uid].openPopup(); }, 350);
+    map.flyTo([lat, lon], 16, { duration: 0.6 });
+    setTimeout(function(){ if (markersByUid[uid]) markersByUid[uid].openPopup(); }, 380);
   };
+
   window.cbFocusMe = function(lat, lon){
     if (!map) return;
-    map.flyTo([lat, lon], 15, { duration: 0.6 });
-    setTimeout(function(){ if (meMarker) meMarker.openPopup(); }, 350);
+    map.flyTo([lat, lon], 16, { duration: 0.6 });
+    setTimeout(function(){ if (meMarker) meMarker.openPopup(); }, 380);
   };
 </script>
 </body>
@@ -134,12 +254,10 @@ private val LEAFLET_MAP_HTML = """
 
 /**
  * In-app interactive Live Map showing:
- *  - Blue marker (#2563EB): My Location (this phone's live GPS fix)
+ *  - Blue pulsing marker (#2563EB): My Location (this phone's live GPS fix)
  *  - Red marker (#DC2626): Tracked / Shared user locations
- *
- * Owner login rule: When `isOwner == true`, ALWAYS shows ALL users' live locations
- * (with optional toggle between "All Users" and "Shared Only").
- * Regular users see only locations shared with ALL or specifically with their UID.
+ *  - Reliable CartoDB Voyager + Esri fallback tiles (never blocked OSM!)
+ *  - Start Ride live tracking mode showing exact live distance in meters + polyline + ETA
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -154,11 +272,19 @@ fun SharedLocationsScreen(
     var myLat by remember { mutableStateOf<Double?>(null) }
     var myLon by remember { mutableStateOf<Double?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var ownerShowAll by remember { mutableStateOf(true) } // Owner ALWAYS defaults to ALL users!
+    var ownerShowAll by remember { mutableStateOf(true) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mapReady by remember { mutableStateOf(false) }
+    var mapLoadError by remember { mutableStateOf(false) }
+    var mapStyle by remember { mutableStateOf("street") }
+    var mapExpanded by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(myUid, isOwner) {
+    // Live Ride tracking state
+    var rideTargetUid by remember { mutableStateOf<String?>(null) }
+    var rideStartMeters by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(myUid, isOwner, rideTargetUid) {
         while (true) {
             runCatching {
                 val me = LocationTrackerHelper.getBestLocation(context)
@@ -170,7 +296,7 @@ fun SharedLocationsScreen(
                 locs = OwnerUpdatesApi.fetchAllActiveLocations()
             }
             loading = false
-            delay(8_000L)
+            delay(if (rideTargetUid != null) 3_500L else 8_000L)
         }
     }
 
@@ -188,24 +314,23 @@ fun SharedLocationsScreen(
         map
     }
 
+    // Strictly show ONLY users sharing location (Owner sees all active with toggle)
     val trackedUsers = remember(rules, bestLocByUid, isOwner, ownerShowAll, myUid) {
         val out = LinkedHashMap<String, TrackedMapUser>()
-        // Shared rules first
         rules.forEach { r ->
             val pt = bestLocByUid[r.subjectUid]
-            if (r.subjectUid != myUid) {
+            if (r.subjectUid != myUid && pt != null) {
                 out[r.subjectUid] = TrackedMapUser(
                     uid = r.subjectUid,
-                    name = r.subjectName.ifBlank { pt?.displayName ?: r.subjectUid },
-                    lat = pt?.latitude,
-                    lon = pt?.longitude,
-                    updatedAtMs = pt?.updatedAtMs ?: 0L,
-                    source = if (pt?.roomId == "internal_map") "Shared • GPS" else "Shared",
+                    name = r.subjectName.ifBlank { pt.displayName.ifBlank { r.subjectUid } },
+                    lat = pt.latitude,
+                    lon = pt.longitude,
+                    updatedAtMs = pt.updatedAtMs,
+                    source = if (pt.roomId == "internal_map") "Shared • GPS" else "Shared",
                     isSharedRule = true
                 )
             }
         }
-        // If Owner is logged in & All Users mode is active, ALWAYS include ALL active users on the map!
         if (isOwner && ownerShowAll) {
             bestLocByUid.values.forEach { pt ->
                 if (pt.userId != myUid && !out.containsKey(pt.userId)) {
@@ -222,6 +347,10 @@ fun SharedLocationsScreen(
             }
         }
         out.values.toList()
+    }
+
+    val rideTarget = remember(trackedUsers, rideTargetUid) {
+        trackedUsers.firstOrNull { it.uid == rideTargetUid && it.lat != null && it.lon != null }
     }
 
     fun pushToMap(forceFit: Boolean = false) {
@@ -244,16 +373,29 @@ fun SharedLocationsScreen(
                         .put("lon", u.lon)
                         .put("dist", dist)
                         .put("isOwner", OwnerIdentity.isOwner(uid = u.uid))
+                        .put("verified", VerifiedUsersCache.isVerified(u.uid))
                 )
             }
         }
-        val meEsc = JSONObject.quote(meJson)
-        val usersEsc = JSONObject.quote(arr.toString())
-        wv.evaluateJavascript("window.cbUpdateMap($meEsc, $usersEsc, $forceFit);", null)
+        wv.evaluateJavascript("window.cbUpdateMap(${JSONObject.quote(meJson)}, ${JSONObject.quote(arr.toString())}, $forceFit);", null)
+        if (rideTarget != null && myLat != null && myLon != null && rideTarget.lat != null && rideTarget.lon != null) {
+            val km = haversineKm(myLat!!, myLon!!, rideTarget.lat, rideTarget.lon)
+            val m = (km * 1000.0).roundToInt()
+            if (rideStartMeters == null) rideStartMeters = m
+            val tgtJson = JSONObject().put("lat", rideTarget.lat).put("lon", rideTarget.lon).toString()
+            val lbl = if (m < 1000) "$m m" else "${String.format(Locale.US, "%.2f", km)} km"
+            wv.evaluateJavascript("window.cbSetRideTarget(${JSONObject.quote(meJson)}, ${JSONObject.quote(tgtJson)}, ${JSONObject.quote(lbl)});", null)
+        } else {
+            wv.evaluateJavascript("window.cbClearRide();", null)
+        }
     }
 
-    LaunchedEffect(mapReady, myLat, myLon, trackedUsers) {
+    LaunchedEffect(mapReady, myLat, myLon, trackedUsers, rideTargetUid) {
         if (mapReady) pushToMap(false)
+    }
+
+    LaunchedEffect(mapExpanded, mapReady) {
+        if (mapReady) webViewRef?.evaluateJavascript("window.cbInvalidate();", null)
     }
 
     Scaffold(
@@ -261,7 +403,7 @@ fun SharedLocationsScreen(
         topBar = {
             SimpleBackTopBar(
                 title = if (isOwner && ownerShowAll) "Live User Map (Owner)" else "Live Shared Locations",
-                subtitle = "Blue = You • Red = Tracked Users",
+                subtitle = "Blue = You • Red = Shared Live Users",
                 onBack = onBack,
                 actions = {
                     if (myLat != null && myLon != null) {
@@ -274,71 +416,197 @@ fun SharedLocationsScreen(
                     IconButton(onClick = { pushToMap(true) }) {
                         Icon(Icons.Filled.ZoomOutMap, "Fit all markers", tint = Color(0xFF0B4447))
                     }
+                    IconButton(onClick = {
+                        mapReady = false
+                        mapLoadError = false
+                        reloadKey++
+                    }) {
+                        Icon(Icons.Filled.Refresh, "Reload map", tint = Color(0xFF0B4447))
+                    }
                 }
             )
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            // Legend + Owner filter bar
+            // Legend + style & owner toggle bar
             Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF2563EB)))
-                            Text("My Location", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF1E40AF))
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF2563EB)))
+                                Text("You", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF1E40AF))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                                Text("Shared (${trackedUsers.size})", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF991B1B))
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFDC2626)))
-                            Text("Tracked (${trackedUsers.count { it.lat != null }})", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF991B1B))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (isOwner) {
+                                FilterChip(
+                                    selected = ownerShowAll,
+                                    onClick = { ownerShowAll = true },
+                                    label = { Text("All", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                FilterChip(
+                                    selected = !ownerShowAll,
+                                    onClick = { ownerShowAll = false },
+                                    label = { Text("Shared", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                            IconButton(
+                                onClick = { mapExpanded = !mapExpanded },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    if (mapExpanded) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                    contentDescription = "Resize map",
+                                    tint = Color(0xFF0B4447)
+                                )
+                            }
                         }
                     }
-                    if (isOwner) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("street" to "Street", "sat" to "Satellite", "light" to "Clean").forEach { (key, lbl) ->
                             FilterChip(
-                                selected = ownerShowAll,
-                                onClick = { ownerShowAll = true },
-                                label = { Text("All", style = MaterialTheme.typography.labelSmall) }
-                            )
-                            FilterChip(
-                                selected = !ownerShowAll,
-                                onClick = { ownerShowAll = false },
-                                label = { Text("Shared", style = MaterialTheme.typography.labelSmall) }
+                                selected = mapStyle == key,
+                                onClick = {
+                                    mapStyle = key
+                                    webViewRef?.evaluateJavascript("window.cbSetStyle('$key');", null)
+                                },
+                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }
                 }
             }
 
-            // Embedded Interactive Leaflet Map (Blue = Me, Red = Tracked Users)
+            // Embedded Interactive Flexible Map (CartoDB Voyager + Esri Satellite fallback)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(310.dp)
-                    .background(Color(0xFFE2E8F0))
+                    .animateContentSize()
+                    .height(if (mapExpanded) 500.dp else 320.dp)
+                    .background(Color(0xFFDBEAFE))
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.loadWithOverviewMode = true
-                            settings.useWideViewPort = true
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    mapReady = true
+                key(reloadKey) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.allowFileAccess = false
+                                settings.loadWithOverviewMode = true
+                                settings.useWideViewPort = true
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.userAgentString = MOBILE_CHROME_UA
+                                webChromeClient = WebChromeClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        mapReady = true
+                                        view?.evaluateJavascript("window.cbSetStyle('$mapStyle');", null)
+                                        pushToMap(true)
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) mapLoadError = true
+                                    }
                                 }
+                                loadDataWithBaseURL(
+                                    "https://owner.messaging.codebihin.in/",
+                                    LEAFLET_MAP_HTML,
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                                webViewRef = this
                             }
-                            loadDataWithBaseURL("https://unpkg.com", LEAFLET_MAP_HTML, "text/html", "UTF-8", null)
-                            webViewRef = this
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (mapLoadError) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.94f),
+                        modifier = Modifier.align(Alignment.Center).padding(16.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        shadowElevation = 4.dp
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Map tiles failed to load.", fontWeight = FontWeight.Bold)
+                            Button(onClick = {
+                                mapReady = false
+                                mapLoadError = false
+                                reloadKey++
+                            }) { Text("Reload Map") }
                         }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                    }
+                }
+            }
+
+            // Active Ride Tracking Card (Live distance in meters + delta + ETA)
+            if (rideTarget != null && myLat != null && myLon != null && rideTarget.lat != null && rideTarget.lon != null) {
+                val km = haversineKm(myLat!!, myLon!!, rideTarget.lat, rideTarget.lon)
+                val meters = (km * 1000.0).roundToInt()
+                val moved = rideStartMeters?.let { it - meters } ?: 0
+                Surface(
+                    color = Color(0xFF062124),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("LIVE RIDE • ${rideTarget.name}", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    formatDist(km),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    rideTargetUid = null
+                                    rideStartMeters = null
+                                    webViewRef?.evaluateJavascript("window.cbClearRide();", null)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CodeBihinColors.DangerRed),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) { Text("Stop Ride", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        val progressTxt = when {
+                            moved > 0 -> "↓ $moved m closer since start"
+                            moved < 0 -> "↑ ${-moved} m farther since start"
+                            else -> "Tracking live every 3.5s…"
+                        }
+                        Text(
+                            "$progressTxt  •  Walk ${formatEta(km, 5.0)} • Bike ${formatEta(km, 25.0)} • Car ${formatEta(km, 40.0)}",
+                            color = Color(0xFFCBD5E1),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
             }
 
             // Tracked / Shared Users list below map
@@ -349,21 +617,22 @@ fun SharedLocationsScreen(
                     EmptyPlaceholder(
                         icon = Icons.Filled.LocationOn,
                         title = if (isOwner) "No active user GPS pings yet" else "No shared locations yet",
-                        subtitle = if (isOwner) "Users appear here automatically as red pins once they share GPS." else "When the Owner shares a user's live location with you or everyone, it appears on the map above in red."
+                        subtitle = if (isOwner) "Users appear here automatically as red pins once they share GPS." else "Only users actively sharing their live location with you appear on the map."
                     )
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(trackedUsers, key = { it.uid }) { u ->
-                        val dist = if (u.lat != null && u.lon != null && myLat != null && myLon != null) {
-                            formatDist(haversineKm(myLat!!, myLon!!, u.lat, u.lon))
+                        val km = if (u.lat != null && u.lon != null && myLat != null && myLon != null) {
+                            haversineKm(myLat!!, myLon!!, u.lat, u.lon)
                         } else null
+                        val isRidingThis = rideTargetUid == u.uid
                         Surface(
-                            color = Color(0xFFFEF2F2),
+                            color = if (isRidingThis) Color(0xFFECFDF5) else Color(0xFFFEF2F2),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -371,50 +640,82 @@ fun SharedLocationsScreen(
                                     webViewRef?.evaluateJavascript("window.cbFocusUser(${JSONObject.quote(u.uid)}, ${u.lat}, ${u.lon});", null)
                                 }
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Box(Modifier.size(12.dp).clip(CircleShape).background(Color(0xFFDC2626)))
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        OwnerNameWithBadge(
-                                            name = u.name,
-                                            showBadge = OwnerIdentity.isOwner(uid = u.uid),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            if (u.lat != null && u.lon != null)
-                                                "${u.source} • ${String.format("%.4f", u.lat)}, ${String.format("%.4f", u.lon)} • ${formatTimestamp(u.updatedAtMs)}"
-                                            else "Waiting for live GPS ping…",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = CodeBihinColors.TextSecondary
-                                        )
-                                    }
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    if (dist != null) {
-                                        Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(999.dp)) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Box(Modifier.size(12.dp).clip(CircleShape).background(if (isRidingThis) Color(0xFF059669) else Color(0xFFDC2626)))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            OwnerNameWithBadge(
+                                                name = u.name,
+                                                showBadge = OwnerIdentity.isOwner(uid = u.uid) || VerifiedUsersCache.isVerified(u.uid),
+                                                isOwnerBadge = OwnerIdentity.isOwner(uid = u.uid),
+                                                verifiedReason = VerifiedUsersCache.reason(u.uid),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                             Text(
-                                                dist,
-                                                color = Color(0xFF5EEAD4),
+                                                if (u.lat != null && u.lon != null)
+                                                    "${u.source} • ${String.format(Locale.US, "%.4f", u.lat)}, ${String.format(Locale.US, "%.4f", u.lon)} • ${formatTimestamp(u.updatedAtMs)}"
+                                                else "Waiting for live GPS ping…",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                color = CodeBihinColors.TextSecondary
                                             )
                                         }
                                     }
-                                    if (u.lat != null && u.lon != null) {
-                                        TextButton(
+                                    if (km != null) {
+                                        Surface(color = Color(0xFF0B4447), shape = RoundedCornerShape(999.dp)) {
+                                            Text(
+                                                formatDist(km),
+                                                color = Color(0xFF5EEAD4),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (u.lat != null && u.lon != null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
                                             onClick = {
-                                                val url = "https://maps.google.com/?q=${u.lat},${u.lon}"
+                                                if (isRidingThis) {
+                                                    rideTargetUid = null
+                                                    rideStartMeters = null
+                                                    webViewRef?.evaluateJavascript("window.cbClearRide();", null)
+                                                } else {
+                                                    rideTargetUid = u.uid
+                                                    rideStartMeters = km?.let { (it * 1000.0).roundToInt() }
+                                                    pushToMap(false)
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isRidingThis) CodeBihinColors.DangerRed else Color(0xFF0B4447)
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Icon(
+                                                if (isRidingThis) Icons.Filled.Stop else Icons.Filled.Directions,
+                                                null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isRidingThis) "Stop Ride" else "Start Ride", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val url = "https://maps.google.com/maps?daddr=${u.lat},${u.lon}"
                                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                             },
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
                                         ) {
-                                            Text("Maps ↗", style = MaterialTheme.typography.labelSmall)
+                                            Text("Open Maps ↗", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 }

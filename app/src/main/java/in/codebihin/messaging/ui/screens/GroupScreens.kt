@@ -10,6 +10,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,7 +33,10 @@ import androidx.compose.ui.unit.dp
 import `in`.codebihin.messaging.data.*
 import `in`.codebihin.messaging.ui.components.AvatarCircle
 import `in`.codebihin.messaging.ui.components.ErrorBanner
+import `in`.codebihin.messaging.ui.components.OwnerIdentity
+import `in`.codebihin.messaging.ui.components.OwnerNameWithBadge
 import `in`.codebihin.messaging.ui.components.SimpleBackTopBar
+import `in`.codebihin.messaging.ui.components.VerifiedUsersCache
 import `in`.codebihin.messaging.ui.components.formatFullDateTime
 import `in`.codebihin.messaging.ui.components.formatTimestamp
 import `in`.codebihin.messaging.ui.theme.CodeBihinColors
@@ -172,6 +178,9 @@ fun GroupChatScreen(
     val isRestricted = myMember?.restricted == true || myMember?.role == GroupRole.RESTRICTED
     val myRole = myMember?.role ?: GroupRole.MEMBER
     val canModerate = myRole == GroupRole.OWNER || myRole == GroupRole.ADMIN || myRole == GroupRole.MODERATOR
+    var showStickerSheet by remember { mutableStateOf(false) }
+    var stickerTab by remember { mutableStateOf("Popular") }
+    var favStickers by remember { mutableStateOf(StickerHelper.loadFavourites(context)) }
 
     Scaffold(
         containerColor = Color(0xFFF5F7FA),
@@ -184,13 +193,13 @@ fun GroupChatScreen(
                     IconButton(onClick = {
                         scope.launch {
                             runCatching {
-                                `in`.codebihin.messaging.data.CallEngineApi.startCall(
+                                CallEngineApi.startCall(
                                     callerUid = myUid,
                                     callerName = myName,
                                     calleeUid = groupId,
                                     calleeName = groupName,
                                     isVideo = false,
-                                    engine = `in`.codebihin.messaging.data.CallEngineApi.ENGINE_RELAY
+                                    engine = CallEngineApi.ENGINE_VDO
                                 )
                             }.onSuccess { cid -> onStartGroupCall(cid, false) }
                         }
@@ -200,13 +209,13 @@ fun GroupChatScreen(
                     IconButton(onClick = {
                         scope.launch {
                             runCatching {
-                                `in`.codebihin.messaging.data.CallEngineApi.startCall(
+                                CallEngineApi.startCall(
                                     callerUid = myUid,
                                     callerName = myName,
                                     calleeUid = groupId,
                                     calleeName = groupName,
                                     isVideo = true,
-                                    engine = `in`.codebihin.messaging.data.CallEngineApi.ENGINE_WEBRTC
+                                    engine = CallEngineApi.ENGINE_VDO
                                 )
                             }.onSuccess { cid -> onStartGroupCall(cid, true) }
                         }
@@ -224,6 +233,8 @@ fun GroupChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
+                .navigationBarsPadding()
         ) {
             if (!isOnline) {
                 Surface(color = CodeBihinColors.WarningSoft, modifier = Modifier.fillMaxWidth()) {
@@ -266,6 +277,39 @@ fun GroupChatScreen(
                                 )
                             }
                         }
+                    } else if (msg.messageType == "STICKER" && msg.mediaUrl.startsWith("https://")) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+                        ) {
+                            if (!isMine) {
+                                Text(
+                                    msg.senderName.ifBlank { "Member" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CodeBihinColors.PrimaryBlue
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(126.dp)
+                                    .clickable {
+                                        favStickers = StickerHelper.toggleFavourite(context, msg.mediaUrl)
+                                        Toast.makeText(
+                                            context,
+                                            if (msg.mediaUrl in favStickers) "Added to Favourite Stickers!" else "Removed from Favourites",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                            ) {
+                                StickerImageView(url = msg.mediaUrl, desc = msg.text.ifBlank { "Sticker" }, modifier = Modifier.fillMaxSize())
+                            }
+                            Text(
+                                formatTimestamp(msg.createdAtMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CodeBihinColors.TextSecondary
+                            )
+                        }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -281,11 +325,17 @@ fun GroupChatScreen(
                             ) {
                                 Column(Modifier.padding(10.dp)) {
                                     if (!isMine) {
-                                        Text(
-                                            msg.senderName.ifBlank { "Member" },
+                                        val sIsOwner = OwnerIdentity.isOwner(uid = msg.senderId)
+                                        OwnerNameWithBadge(
+                                            name = msg.senderName.ifBlank { "Member" },
+                                            showBadge = sIsOwner || VerifiedUsersCache.isVerified(msg.senderId),
+                                            isOwnerBadge = sIsOwner,
+                                            verifiedReason = VerifiedUsersCache.reason(msg.senderId),
+                                            verifiedAtMs = VerifiedUsersCache.verifiedAtMs(msg.senderId),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = CodeBihinColors.PrimaryBlue
+                                            color = CodeBihinColors.PrimaryBlue,
+                                            badgeSize = 13.dp
                                         )
                                     }
                                     if (msg.replyToText.isNotBlank()) {
@@ -391,9 +441,15 @@ fun GroupChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color.White)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(onClick = {
+                        favStickers = StickerHelper.loadFavourites(context)
+                        showStickerSheet = true
+                    }) {
+                        Icon(Icons.Filled.SentimentSatisfiedAlt, contentDescription = "Stickers", tint = Color(0xFF0F766E))
+                    }
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -401,7 +457,7 @@ fun GroupChatScreen(
                         modifier = Modifier.weight(1f),
                         maxLines = 4
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     IconButton(
                         onClick = {
                             val txt = input.trim()
@@ -429,6 +485,93 @@ fun GroupChatScreen(
                             .background(CodeBihinColors.PrimaryBlue)
                     ) {
                         Icon(Icons.Filled.Send, contentDescription = "Send", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showStickerSheet) {
+        ModalBottomSheet(onDismissRequest = { showStickerSheet = false }, containerColor = Color.White) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp)
+                    .padding(bottom = 18.dp)
+            ) {
+                Text("Group Stickers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                ScrollableTabRow(
+                    selectedTabIndex = StickerHelper.CATEGORIES.indexOf(stickerTab).coerceAtLeast(0),
+                    containerColor = Color.White,
+                    edgePadding = 0.dp
+                ) {
+                    StickerHelper.CATEGORIES.forEach { cat ->
+                        Tab(
+                            selected = stickerTab == cat,
+                            onClick = { stickerTab = cat },
+                            text = { Text(if (cat == "Favourites") "★ Fav (${favStickers.size})" else cat, style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                val itemsToShow = if (stickerTab == "Favourites") {
+                    StickerHelper.ALL_STICKERS.filter { it.url in favStickers }
+                } else {
+                    StickerHelper.ALL_STICKERS.filter { it.category == stickerTab }
+                }
+                if (itemsToShow.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) {
+                        Text("Tap ★ on any sticker to save favourites!", color = CodeBihinColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(itemsToShow, key = { it.id }) { st ->
+                            val isFav = st.url in favStickers
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFFF8FAFC))
+                                    .clickable {
+                                        showStickerSheet = false
+                                        scope.launch {
+                                            runCatching {
+                                                groupRepository.sendMessage(
+                                                    groupId = groupId,
+                                                    text = st.label,
+                                                    senderName = myName,
+                                                    messageType = "STICKER",
+                                                    mediaUrl = st.url
+                                                )
+                                            }.onFailure { err ->
+                                                chatError = err.localizedMessage ?: "Failed to send sticker"
+                                            }
+                                        }
+                                    }
+                                    .padding(6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                StickerImageView(url = st.url, desc = st.label, modifier = Modifier.fillMaxSize(0.84f))
+                                IconButton(
+                                    onClick = { favStickers = StickerHelper.toggleFavourite(context, st.url) },
+                                    modifier = Modifier.align(Alignment.TopEnd).size(22.dp)
+                                ) {
+                                    Icon(
+                                        if (isFav) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                        contentDescription = "Favourite",
+                                        tint = if (isFav) Color(0xFFF59E0B) else Color(0xFF94A3B8),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -45,14 +45,106 @@ object OwnerIdentity {
     }
 }
 
+/**
+ * In-memory cache of verified user badges loaded from `publicProfiles`.
+ * Strictly for visual badge rendering; backend/owner rules govern actual privileges.
+ */
+object VerifiedUsersCache {
+    data class BadgeInfo(
+        val verified: Boolean = false,
+        val reason: String = "",
+        val verifiedAtMs: Long = 0L
+    )
+
+    private val map = java.util.concurrent.ConcurrentHashMap<String, BadgeInfo>()
+
+    fun put(uid: String, verified: Boolean, reason: String = "", verifiedAtMs: Long = 0L) {
+        if (uid.isBlank()) return
+        map[uid] = BadgeInfo(verified, reason, verifiedAtMs)
+    }
+
+    fun isVerified(uid: String): Boolean = map[uid]?.verified == true
+    fun reason(uid: String): String = map[uid]?.reason.orEmpty()
+    fun verifiedAtMs(uid: String): Long = map[uid]?.verifiedAtMs ?: 0L
+}
+
 @Composable
-fun OwnerVerifiedBadge(size: Dp = 16.dp, modifier: Modifier = Modifier) {
+fun OwnerVerifiedBadge(
+    size: Dp = 16.dp,
+    modifier: Modifier = Modifier,
+    isOwnerBadge: Boolean = true,
+    verifiedReason: String = "",
+    verifiedAtMs: Long = 0L,
+    displayName: String = ""
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    val tint = if (isOwnerBadge) Color(0xFFF59E0B) else Color(0xFF1D9BF0)
+    val desc = if (isOwnerBadge) "Owner Verified" else "Official User Verified"
+
     Icon(
         imageVector = Icons.Filled.Verified,
-        contentDescription = "Verified CodeBihin Owner",
-        tint = Color(0xFF1D9BF0),
-        modifier = modifier.size(size)
+        contentDescription = desc,
+        tint = tint,
+        modifier = modifier
+            .size(size)
+            .clickable { showDialog = true }
     )
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Verified,
+                    contentDescription = desc,
+                    tint = tint,
+                    modifier = Modifier.size(36.dp)
+                )
+            },
+            title = {
+                Text(
+                    if (isOwnerBadge) "Owner Verified" else "Official User Verified",
+                    fontWeight = FontWeight.Bold,
+                    color = if (isOwnerBadge) Color(0xFFB45309) else Color(0xFF0369A1)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (displayName.isNotBlank()) {
+                        Text(displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        if (isOwnerBadge)
+                            "This is the official verified account of the CodeBihin Platform Owner."
+                        else
+                            "This account has been officially verified by CodeBihin administration.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CodeBihinColors.TextSecondary
+                    )
+                    if (!isOwnerBadge && verifiedReason.isNotBlank()) {
+                        Surface(color = Color(0xFFE0F2FE), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "Reason: $verifiedReason",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF0369A1),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    if (!isOwnerBadge && verifiedAtMs > 0L) {
+                        Text(
+                            "Verified on: ${formatFullDateTime(verifiedAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CodeBihinColors.TextSecondary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -64,7 +156,10 @@ fun OwnerNameWithBadge(
     color: Color = Color.Unspecified,
     fontWeight: FontWeight? = null,
     badgeSize: Dp = 16.dp,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    isOwnerBadge: Boolean = true,
+    verifiedReason: String = "",
+    verifiedAtMs: Long = 0L
 ) {
     Row(
         modifier = modifier,
@@ -81,7 +176,13 @@ fun OwnerNameWithBadge(
         )
         if (showBadge) {
             Spacer(Modifier.width(4.dp))
-            OwnerVerifiedBadge(size = badgeSize)
+            OwnerVerifiedBadge(
+                size = badgeSize,
+                isOwnerBadge = isOwnerBadge,
+                verifiedReason = verifiedReason,
+                verifiedAtMs = verifiedAtMs,
+                displayName = name
+            )
         }
     }
 }

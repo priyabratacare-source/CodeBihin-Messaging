@@ -454,9 +454,14 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val peerIsOwner = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = item.peerUid)
+                val peerIsVer = `in`.codebihin.messaging.ui.components.VerifiedUsersCache.isVerified(item.peerUid)
                 `in`.codebihin.messaging.ui.components.OwnerNameWithBadge(
                     name = item.peerName,
-                    showBadge = `in`.codebihin.messaging.ui.components.OwnerIdentity.isOwner(uid = item.peerUid),
+                    showBadge = peerIsOwner || peerIsVer,
+                    isOwnerBadge = peerIsOwner,
+                    verifiedReason = `in`.codebihin.messaging.ui.components.VerifiedUsersCache.reason(item.peerUid),
+                    verifiedAtMs = `in`.codebihin.messaging.ui.components.VerifiedUsersCache.verifiedAtMs(item.peerUid),
                     style = MaterialTheme.typography.titleMedium,
                     badgeSize = 15.dp,
                     modifier = Modifier.weight(1f, fill = false)

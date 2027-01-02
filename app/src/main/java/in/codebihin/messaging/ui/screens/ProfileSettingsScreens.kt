@@ -129,9 +129,13 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(14.dp))
+                val selfIsOwner = isOwner || OwnerIdentity.isOwner(uid = profile.uid, email = profile.email)
                 OwnerNameWithBadge(
                     name = profile.displayName.ifBlank { "CodeBihin User" },
-                    showBadge = isOwner || OwnerIdentity.isOwner(uid = profile.uid, email = profile.email),
+                    showBadge = selfIsOwner || profile.verified,
+                    isOwnerBadge = selfIsOwner,
+                    verifiedReason = profile.verifiedReason,
+                    verifiedAtMs = profile.verifiedAtMs,
                     style = MaterialTheme.typography.headlineSmall,
                     badgeSize = 20.dp
                 )
@@ -501,7 +505,7 @@ fun ProfileScreen(
                 value = photoUrlInput,
                 onValueChange = { photoUrlInput = it },
                 label = { Text("Hosted Profile Image URL (optional)") },
-                placeholder = { Text("https://...") },
+                placeholder = { Text("https://drive.google.com/... or Supabase URL") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -1014,11 +1018,13 @@ fun ChatBackupScreen(
 @Composable
 fun ContactUsScreen(
     profile: UserProfile,
+    supportEmail: String = "",
     onBack: () -> Unit,
     onTicketCreated: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val effectiveEmail = supportEmail.trim().ifBlank { BuildConfig.SUPPORT_EMAIL }
 
     var subject by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -1028,7 +1034,7 @@ fun ContactUsScreen(
 
     Scaffold(
         containerColor = Color.White,
-        topBar = { SimpleBackTopBar("Contact Us", BuildConfig.SUPPORT_EMAIL, onBack = onBack) }
+        topBar = { SimpleBackTopBar("Contact Us", effectiveEmail, onBack = onBack) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -1043,14 +1049,14 @@ fun ContactUsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Option A: Mail Us", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Opens your default email app addressed to ${BuildConfig.SUPPORT_EMAIL}.",
+                        "Opens your default email app addressed to $effectiveEmail.",
                         style = MaterialTheme.typography.bodySmall,
                         color = CodeBihinColors.TextSecondary
                     )
                     OutlinedButton(
                         onClick = {
                             val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                data = Uri.parse("mailto:${BuildConfig.SUPPORT_EMAIL}")
+                                data = Uri.parse("mailto:$effectiveEmail")
                                 putExtra(Intent.EXTRA_SUBJECT, "CodeBihin Support Request")
                             }
                             runCatching { context.startActivity(intent) }
@@ -1258,7 +1264,12 @@ private fun StatusChip(status: String) {
 }
 
 @Composable
-fun PrivacyPolicyScreen(onBack: () -> Unit) {
+fun PrivacyPolicyScreen(
+    customPolicyText: String = "",
+    contactEmail: String = "",
+    onBack: () -> Unit
+) {
+    val effectiveEmail = contactEmail.trim().ifBlank { BuildConfig.SUPPORT_EMAIL }
     Scaffold(
         containerColor = Color.White,
         topBar = { SimpleBackTopBar("Privacy Policy", onBack = onBack) }
@@ -1272,11 +1283,19 @@ fun PrivacyPolicyScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("CodeBihin Messaging Privacy Policy", style = MaterialTheme.typography.titleLarge)
-            PolicyParagraph("Identity & Verification", "We use Firebase Authentication and your verified email and mandatory mobile number (E.164 format) to prevent duplicate accounts. Mobile numbers are protected using HMAC-SHA256 hashing and are never exposed in public profiles or contact discovery.")
-            PolicyParagraph("Message Security Disclosure", "Messages are encrypted at the application layer using Google Cloud KMS envelope encryption (AES-256-GCM) before storage in Cloud Firestore. This is NOT end-to-end encryption. CodeBihin's trusted server-side backend processes encrypted messages during authorized delivery and permitted moderation.")
-            PolicyParagraph("Google Drive Data", "Profile pictures and encrypted chat backups are stored solely inside your own personal Google Drive using the narrow drive.file scope. CodeBihin never stores access tokens or backups in the owner's Drive.")
-            PolicyParagraph("Blocking & Administration", "Users can block other users directionally. CodeBihin administration can restrict communication between accounts or block accounts to maintain platform safety, with actions recorded in audit logs.")
-            PolicyParagraph("Contact & Support", "Support inquiries are managed inside CodeBihin via Firestore or by emailing admin@codebihin.in using your own email client. We do not send automated emails via third-party SMTP services.")
+            if (customPolicyText.isNotBlank()) {
+                Text(
+                    customPolicyText.trim(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CodeBihinColors.TextSecondary
+                )
+            } else {
+                PolicyParagraph("Identity & Verification", "We use Firebase Authentication and your verified email and mandatory mobile number (E.164 format) to prevent duplicate accounts. Mobile numbers are protected using HMAC-SHA256 hashing and are never exposed in public profiles or contact discovery.")
+                PolicyParagraph("Message Security Disclosure", "Messages are encrypted at the application layer using Google Cloud KMS envelope encryption (AES-256-GCM) before storage in Cloud Firestore. This is NOT end-to-end encryption. CodeBihin's trusted server-side backend processes encrypted messages during authorized delivery and permitted moderation.")
+                PolicyParagraph("Google Drive Data", "Profile pictures and encrypted chat backups are stored solely inside your own personal Google Drive using the narrow drive.file scope. CodeBihin never stores access tokens or backups in the owner's Drive.")
+                PolicyParagraph("Blocking & Administration", "Users can block other users directionally. CodeBihin administration can restrict communication between accounts or block accounts to maintain platform safety, with actions recorded in audit logs.")
+            }
+            PolicyParagraph("Contact & Support", "Support inquiries are managed inside CodeBihin via Firestore or by emailing $effectiveEmail using your own email client. We do not send automated emails via third-party SMTP services.")
         }
     }
 }
@@ -1290,26 +1309,50 @@ private fun PolicyParagraph(title: String, body: String) {
 }
 
 @Composable
-fun AboutScreen(onBack: () -> Unit) {
+fun AboutScreen(
+    customAboutText: String = "",
+    contactEmail: String = "",
+    websiteUrl: String = "",
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
+    val effectiveEmail = contactEmail.trim().ifBlank { BuildConfig.SUPPORT_EMAIL }
+    val effectiveWebsite = websiteUrl.trim().takeIf { it.startsWith("https://") } ?: "https://codebihin.in"
     Scaffold(
         containerColor = Color.White,
         topBar = { SimpleBackTopBar("About CodeBihin", onBack = onBack) }
     ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
             Surface(color = CodeBihinColors.PrimaryBlue, shape = RoundedCornerShape(22.dp), modifier = Modifier.size(72.dp)) {
                 Box(contentAlignment = Alignment.Center) { CodeBihinLogoBadge(size = 64.dp) }
             }
             Text("CodeBihin", style = MaterialTheme.typography.headlineMedium)
-            Text("Official CodeBihin Messaging Platform", style = MaterialTheme.typography.bodyMedium, color = CodeBihinColors.TextSecondary)
+            Text(
+                customAboutText.trim().ifBlank { "Official CodeBihin Messaging Platform" },
+                style = MaterialTheme.typography.bodyMedium,
+                color = CodeBihinColors.TextSecondary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
             Spacer(Modifier.height(8.dp))
             InfoBanner("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Package: in.codebihin.messaging")
-            Text("Official Support: ${BuildConfig.SUPPORT_EMAIL}", style = MaterialTheme.typography.bodySmall)
+            Text("Official Support: $effectiveEmail", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Website: $effectiveWebsite",
+                style = MaterialTheme.typography.bodySmall,
+                color = CodeBihinColors.PrimaryBlue,
+                modifier = Modifier.clickable {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(effectiveWebsite))) }
+                }
+            )
             Text("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (SDK ${android.os.Build.VERSION.SDK_INT})", style = MaterialTheme.typography.bodySmall, color = CodeBihinColors.TextSecondary)
             Spacer(Modifier.height(8.dp))
             Button(
@@ -1318,6 +1361,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     val shareText = buildString {
                         append("Join me on CodeBihin Messaging (v${BuildConfig.VERSION_NAME})!\n")
                         if (latestApk.startsWith("https://")) append("Android APK: $latestApk\n")
+                        append("Website: $effectiveWebsite\n")
                         append("Web Messaging: https://priyabratacare-source.github.io/CodeBihin-Owner/chat.html")
                     }
                     val share = Intent(Intent.ACTION_SEND).apply {

@@ -217,7 +217,7 @@ object CodeBihinRepository {
             throw IllegalStateException("New registrations are currently disabled by administration.")
         }
 
-        val status = if (settings.requireApproval) AccountStatus.PENDING_APPROVAL else AccountStatus.APPROVED
+        val status = if (settings.requireApproval || !user.isEmailVerified) AccountStatus.PENDING_APPROVAL else AccountStatus.APPROVED
         val masked = PhoneUtils.maskE164(e164Phone)
         val packet = PhoneUtils.computePrefixPacket(e164Phone)
 
@@ -300,6 +300,9 @@ object CodeBihinRepository {
                     forceLogout = d["forceLogout"] as? Boolean ?: false,
                     disabled = d["disabled"] as? Boolean ?: false,
                     online = d["online"] as? Boolean ?: false,
+                    verified = d["verified"] as? Boolean ?: false,
+                    verifiedReason = d["verifiedReason"] as? String ?: "",
+                    verifiedAtMs = (d["verifiedAtMs"] as? Number)?.toLong() ?: 0L,
                     createdAtMs = snap.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
                     notificationPreferences = NotificationPreferences(
                         messages = prefMap?.get("messages") as? Boolean ?: true,
@@ -333,7 +336,11 @@ object CodeBihinRepository {
                     minAppVersionCode = (snap.getLong("minAppVersionCode") ?: 1L).toInt(),
                     screenshotProtection = snap.getBoolean("screenshotProtection") ?: false,
                     internalLocationTracking = snap.getBoolean("internalLocationTracking") ?: false,
-                    walkieEnabled = snap.getBoolean("walkieEnabled") ?: true
+                    walkieEnabled = snap.getBoolean("walkieEnabled") ?: true,
+                    aboutText = snap.getString("aboutText").orEmpty(),
+                    privacyPolicyText = snap.getString("privacyPolicyText").orEmpty(),
+                    contactEmail = snap.getString("contactEmail").orEmpty(),
+                    appWebsiteUrl = snap.getString("appWebsiteUrl").orEmpty()
                 )
             )
         }
@@ -562,6 +569,7 @@ object CodeBihinRepository {
         val restricted: Boolean,
         val restrictionReason: String,
         val blockedByMe: Boolean,
+        val blockedByPeer: Boolean,
         val peerOnline: Boolean,
         val peerLastSeenMs: Long
     )
@@ -571,7 +579,7 @@ object CodeBihinRepository {
         val convRef = db.collection("conversations").document(conversationId)
         val convSnap = convRef.get().await()
         if (!convSnap.exists()) {
-            return MessagesResponse(emptyList(), false, "", false, false, 0L)
+            return MessagesResponse(emptyList(), false, "", false, false, false, 0L)
         }
         val participants = (convSnap.get("participants") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
         val peerUid = participants.firstOrNull { it != myUid }.orEmpty()
@@ -607,12 +615,28 @@ object CodeBihinRepository {
         val myBlockSnap = if (peerUid.isNotEmpty()) {
             runCatching { db.collection("userBlocks").document("${myUid}_${peerUid}").get().await() }.getOrNull()
         } else null
+        val peerBlockSnap = if (peerUid.isNotEmpty()) {
+            runCatching { db.collection("userBlocks").document("${peerUid}_${myUid}").get().await() }.getOrNull()
+        } else null
+        val ownerRestrictSnap = if (peerUid.isNotEmpty()) {
+            runCatching { db.collection("adminContactRestrictions").document(pairId(myUid, peerUid)).get().await() }.getOrNull()
+        } else null
+        val blockedByMe = myBlockSnap?.exists() == true && myBlockSnap.getBoolean("active") == true
+        val blockedByPeer = peerBlockSnap?.exists() == true && peerBlockSnap.getBoolean("active") == true
+        val ownerRestricted = ownerRestrictSnap?.exists() == true && ownerRestrictSnap.getBoolean("active") == true
+        val reason = when {
+            ownerRestricted -> "OWNER_RESTRICTION"
+            blockedByPeer -> "BLOCKED_BY_PEER"
+            blockedByMe -> "BLOCKED_BY_ME"
+            else -> ""
+        }
 
         return MessagesResponse(
             messages = msgs,
-            restricted = false,
-            restrictionReason = "",
-            blockedByMe = myBlockSnap?.exists() == true && myBlockSnap.getBoolean("active") == true,
+            restricted = ownerRestricted || blockedByPeer || blockedByMe,
+            restrictionReason = reason,
+            blockedByMe = blockedByMe,
+            blockedByPeer = blockedByPeer,
             peerOnline = false,
             peerLastSeenMs = 0L
         )
@@ -638,6 +662,7 @@ object CodeBihinRepository {
                 "IMAGE" -> "Image attachment"
                 "FILE" -> "File: ${mediaName.ifBlank { "attachment" }}"
                 "LOCATION" -> if (isLiveLocation) "Live location shared" else "Location shared"
+                "STICKER" -> "Sticker"
                 else -> ""
             }
         }
@@ -673,6 +698,7 @@ object CodeBihinRepository {
             "IMAGE" -> "Photo"
             "FILE" -> "File: ${mediaName.ifBlank { "document" }}"
             "LOCATION" -> if (isLiveLocation) "Live location" else "Location"
+            "STICKER" -> "Sticker"
             else -> clean
         }
         convRef.update(
@@ -744,17 +770,36 @@ object CodeBihinRepository {
         val peerName = runCatching {
             db.collection("publicProfiles").document(targetUid).get().await().getString("displayName")
         }.getOrNull() ?: "CodeBihin User"
-        db.collection("userBlocks").document("${myUid}_${targetUid}").set(
-            mapOf(
-                "blockerUid" to myUid,
-                "blockedUid" to targetUid,
-                "blockedDisplayName" to peerName,
-                "active" to true,
-                "reason" to reason.take(300),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val blockRef = db.collection("userBlocks").document("${myUid}_${targetUid}")
+        val existing = runCatching { blockRef.get().await() }.getOrNull()
+        if (existing?.exists() == true) {
+            blockRef.update(
+                mapOf(
+                    "blockedDisplayName" to peerName,
+                    "active" to true,
+                    "reason" to reason.take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            blockRef.set(
+                mapOf(
+                    "blockerUid" to myUid,
+                    "blockedUid" to targetUid,
+                    "blockedDisplayName" to peerName,
+                    "active" to true,
+                    "reason" to reason.take(300),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        // Best-effort cleanup of blocked user's statuses from my statusInbox so they hide immediately
+        runCatching {
+            val inboxSnap = db.collection("statusInbox").document(myUid).collection("items")
+                .whereEqualTo("uid", targetUid).get().await()
+            inboxSnap.documents.forEach { it.reference.delete() }
+        }
     }
 
     suspend fun unblockUser(targetUid: String) {
@@ -782,12 +827,19 @@ object CodeBihinRepository {
             .limit(100)
             .get().await()
         return snap.documents.mapNotNull { d ->
+            val isVer = d.getBoolean("verified") == true
+            val verReason = d.getString("verifiedReason").orEmpty()
+            val verMs = d.getLong("verifiedAtMs") ?: 0L
+            `in`.codebihin.messaging.ui.components.VerifiedUsersCache.put(d.id, isVer, verReason, verMs)
             if (d.id == myUid) null
             else DirectoryUser(
                 uid = d.id,
                 displayName = d.getString("displayName") ?: "CodeBihin User",
                 drivePhotoFileId = d.getString("drivePhotoFileId") ?: "",
-                photoUrl = d.getString("photoUrl") ?: ""
+                photoUrl = d.getString("photoUrl") ?: "",
+                verified = isVer,
+                verifiedReason = verReason,
+                verifiedAtMs = verMs
             )
         }
     }
@@ -919,7 +971,7 @@ object CodeBihinRepository {
             "updatedAt" to FieldValue.serverTimestamp()
         )
         val email = user.email?.trim().orEmpty()
-        if (email.length >= 3) payload["userEmail"] = email.lowercase()
+        if (user.isEmailVerified && email.length >= 3) payload["userEmail"] = email.lowercase()
         ref.set(payload).await()
         return ref.id
     }

@@ -205,7 +205,11 @@ class GroupRepository(
         msgRef.set(data).await()
         db.collection("groups").document(groupId).update(
             mapOf(
-                "lastMessagePreview" to if (messageType == "LOCATION") "📍 Location shared" else text.trim().take(80),
+                "lastMessagePreview" to when (messageType) {
+                    "LOCATION" -> "📍 Location shared"
+                    "STICKER" -> "Sticker"
+                    else -> text.trim().take(80)
+                },
                 "lastSenderName" to senderName,
                 "lastMessageAtMs" to now,
                 "updatedAt" to FieldValue.serverTimestamp()

@@ -1147,6 +1147,7 @@ private fun CodeBihinApp(
             isVideo = dest.isVideo,
             isIncoming = dest.isIncoming,
             isOnline = isOnline,
+            myName = currentProfile.displayName,
             onEndCall = {
                 incomingCall = null
                 destination = AppDestination.Chats
@@ -1160,7 +1161,12 @@ private fun CodeBihinApp(
             conversations = conversations,
             onBack = { destination = AppDestination.Settings }
         )
-        AppDestination.ContactUs -> ContactUsScreen(profile = currentProfile, onBack = { destination = AppDestination.Settings }, onTicketCreated = {})
+        AppDestination.ContactUs -> ContactUsScreen(
+            profile = currentProfile,
+            supportEmail = settings.contactEmail,
+            onBack = { destination = AppDestination.Settings },
+            onTicketCreated = {}
+        )
         AppDestination.SupportHistory -> SupportHistoryScreen(
             tickets = tickets,
             onBack = { destination = AppDestination.Settings },
@@ -1171,8 +1177,17 @@ private fun CodeBihinApp(
             replies = activeReplies,
             onBack = { destination = AppDestination.SupportHistory }
         )
-        AppDestination.PrivacyPolicy -> PrivacyPolicyScreen(onBack = { destination = AppDestination.Settings })
-        AppDestination.About -> AboutScreen(onBack = { destination = AppDestination.Settings })
+        AppDestination.PrivacyPolicy -> PrivacyPolicyScreen(
+            customPolicyText = settings.privacyPolicyText,
+            contactEmail = settings.contactEmail,
+            onBack = { destination = AppDestination.Settings }
+        )
+        AppDestination.About -> AboutScreen(
+            customAboutText = settings.aboutText,
+            contactEmail = settings.contactEmail,
+            websiteUrl = settings.appWebsiteUrl,
+            onBack = { destination = AppDestination.Settings }
+        )
         AppDestination.CreateGroup -> {
             var dirUsers by remember { mutableStateOf<List<DirectoryUser>>(emptyList()) }
             LaunchedEffect(Unit) {

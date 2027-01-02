@@ -25,6 +25,7 @@ object CallEngineApi {
     private val baseUrl: String get() = BuildConfig.SUPABASE_URL.trimEnd('/')
     private val apiKey: String get() = BuildConfig.SUPABASE_PUBLISHABLE_KEY
 
+    const val ENGINE_VDO = "VDO"
     const val ENGINE_RELAY = "RELAY"
     const val ENGINE_WEBRTC = "WEBRTC"
     const val ENGINE_HD_ROOM = "HD_ROOM"
@@ -62,6 +63,13 @@ object CallEngineApi {
         val createdAtMs: Long
     )
 
+    fun vdoRoomUrl(callId: String, isVideo: Boolean, label: String = "User"): String {
+        val clean = callId.replace(Regex("[^a-zA-Z0-9]"), "").take(28).ifBlank { "room" }
+        val safeLabel = URLEncoder.encode(label.trim().take(24).ifBlank { "User" }, "UTF-8")
+        val mode = if (isVideo) "&quality=1&fps=24" else "&novideo&ad=1"
+        return "https://vdo.ninja/?room=cb_$clean&autostart&cleanoutput&label=$safeLabel&meshcast=0&noap=0$mode"
+    }
+
     fun hdRoomUrl(callId: String): String {
         val clean = callId.replace(Regex("[^a-zA-Z0-9]"), "").take(28).ifBlank { "room" }
         return "https://meet.ffmuc.net/CodeBihin_$clean"
@@ -73,11 +81,11 @@ object CallEngineApi {
         calleeUid: String,
         calleeName: String,
         isVideo: Boolean,
-        engine: String = if (isVideo) ENGINE_WEBRTC else ENGINE_RELAY
+        engine: String = ENGINE_VDO
     ): String = withContext(Dispatchers.IO) {
         val callId = "cb_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
         val now = System.currentTimeMillis()
-        val roomUrl = hdRoomUrl(callId)
+        val roomUrl = vdoRoomUrl(callId, isVideo, callerName)
         val payload = JSONObject().apply {
             put("call_id", callId)
             put("caller_uid", callerUid)

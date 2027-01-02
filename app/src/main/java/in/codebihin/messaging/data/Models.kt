@@ -48,6 +48,9 @@ data class UserProfile(
     val forceLogout: Boolean = false,
     val disabled: Boolean = false,
     val online: Boolean = false,
+    val verified: Boolean = false,
+    val verifiedReason: String = "",
+    val verifiedAtMs: Long = 0L,
     val createdAtMs: Long = 0L,
     val notificationPreferences: NotificationPreferences = NotificationPreferences()
 )
@@ -66,7 +69,11 @@ data class SystemSettings(
     val minAppVersionCode: Int = 1,
     val screenshotProtection: Boolean = false,
     val internalLocationTracking: Boolean = false,
-    val walkieEnabled: Boolean = true
+    val walkieEnabled: Boolean = true,
+    val aboutText: String = "",
+    val privacyPolicyText: String = "",
+    val contactEmail: String = "",
+    val appWebsiteUrl: String = ""
 )
 
 data class OwnerNotification(
@@ -108,7 +115,7 @@ data class DecryptedMessage(
     val text: String,
     val status: String, // SENT, DELIVERED, READ
     val createdAtMs: Long,
-    val messageType: String = "TEXT", // TEXT, IMAGE, FILE, LOCATION
+    val messageType: String = "TEXT", // TEXT, IMAGE, FILE, LOCATION, STICKER
     val mediaUrl: String = "",
     val mediaName: String = "",
     val latitude: Double? = null,
@@ -121,7 +128,10 @@ data class DirectoryUser(
     val displayName: String,
     val drivePhotoFileId: String = "",
     val photoUrl: String = "",
-    val online: Boolean = false
+    val online: Boolean = false,
+    val verified: Boolean = false,
+    val verifiedReason: String = "",
+    val verifiedAtMs: Long = 0L
 )
 
 data class BlockedUserRecord(
