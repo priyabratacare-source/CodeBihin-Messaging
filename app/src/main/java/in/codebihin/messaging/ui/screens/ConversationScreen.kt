@@ -70,14 +70,19 @@ private val stickerBmpCache = java.util.concurrent.ConcurrentHashMap<String, and
 private fun miniMapHtml(lat: Double, lon: Double): String = """
 <!DOCTYPE html><html><head>
 <meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no"/>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css"/>
-<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
-<style>html,body,#m{margin:0;padding:0;width:100%;height:100%;background:#dbeafe;overflow:hidden;}</style>
-</head><body><div id="m"></div><script>
-function go(){if(!window.L)return;var map=L.map('m',{zoomControl:false,attributionControl:false,dragging:false,scrollWheelZoom:false}).setView([$lat,$lon],15);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{subdomains:'abcd',maxZoom:19,crossOrigin:true}).addTo(map);
-L.circleMarker([$lat,$lon],{radius:8,fillColor:'#dc2626',color:'#fff',weight:3,fillOpacity:1}).addTo(map);}
-go();setTimeout(go,500);
+<meta name="referrer" content="no-referrer"/>
+<style>html,body,#m{margin:0;padding:0;width:100%;height:100%;background:#e5e7eb;overflow:hidden;position:relative;}#m img{position:absolute;width:256px;height:256px;border:0;}.pin{position:absolute;left:50%;top:50%;width:18px;height:18px;border-radius:50%;background:#ea4335;border:3px solid #fff;transform:translate(-50%,-50%);box-shadow:0 2px 8px rgba(0,0,0,0.4);z-index:5;}.lbl{position:absolute;left:6px;bottom:4px;z-index:6;background:rgba(255,255,255,0.88);color:#0f172a;font:700 9px sans-serif;padding:1px 5px;border-radius:4px;}</style>
+</head><body><div id="m"></div><div class="pin"></div><div class="lbl">Google Maps</div><script>
+(function(){var el=document.getElementById('m'),z=15,n=Math.pow(2,z),lat=$lat,lon=$lon;
+var rad=Math.max(-85,Math.min(85,lat))*Math.PI/180;
+var cx=(lon+180)/360*256*n,cy=(1-Math.log(Math.tan(rad)+1/Math.cos(rad))/Math.PI)/2*256*n;
+var w=el.clientWidth||260,h=el.clientHeight||145,x0=cx-w/2,y0=cy-h/2;
+for(var ty=Math.floor(y0/256);ty<=Math.floor((y0+h)/256);ty++){
+for(var tx=Math.floor(x0/256);tx<=Math.floor((x0+w)/256);tx++){
+var wx=((tx%n)+n)%n,i=document.createElement('img'),s=(wx+ty)&3;
+i.src='https://mt'+s+'.google.com/vt/lyrs=m&hl=en&x='+wx+'&y='+ty+'&z='+z;
+i.style.left=Math.round(tx*256-x0)+'px';i.style.top=Math.round(ty*256-y0)+'px';
+el.appendChild(i);}}})();
 </script></body></html>
 """.trimIndent()
 
@@ -964,13 +969,14 @@ private fun MessageBubble(
                             androidx.compose.ui.viewinterop.AndroidView(
                                 factory = { ctx ->
                                     WebView(ctx).apply {
-                                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
+                                        settings.loadsImagesAutomatically = true
+                                        settings.blockNetworkImage = false
                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                         settings.userAgentString = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
                                         webViewClient = WebViewClient()
-                                        loadDataWithBaseURL("https://owner.messaging.codebihin.in/", html, "text/html", "UTF-8", null)
+                                        loadDataWithBaseURL("https://www.google.com/", html, "text/html", "UTF-8", null)
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize()

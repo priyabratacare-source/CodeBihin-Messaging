@@ -80,173 +80,301 @@ private data class TrackedMapUser(
     val isSharedRule: Boolean
 )
 
-private val LEAFLET_MAP_HTML = """
+private val GOOGLE_MAP_HTML = """
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
-<meta name="referrer" content="no-referrer-when-downgrade"/>
-<link id="lf-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css"/>
-<script id="lf-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
+<meta name="referrer" content="no-referrer"/>
 <style>
-  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#dbeafe;font-family:-apple-system,Roboto,sans-serif;overflow:hidden;}
-  .cb-dot-blue{width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,0.28),0 2px 6px rgba(0,0,0,0.3);animation:cbPulse 2s infinite;}
-  .cb-dot-red{width:18px;height:18px;border-radius:50%;background:#dc2626;border:3px solid #fff;box-shadow:0 0 0 6px rgba(220,38,38,0.26),0 2px 6px rgba(0,0,0,0.3);}
-  @keyframes cbPulse{0%{box-shadow:0 0 0 0 rgba(37,99,235,0.55),0 2px 6px rgba(0,0,0,0.3);}70%{box-shadow:0 0 0 12px rgba(37,99,235,0),0 2px 6px rgba(0,0,0,0.3);}100%{box-shadow:0 0 0 0 rgba(37,99,235,0),0 2px 6px rgba(0,0,0,0.3);}}
-  .cb-ride-label{background:#0b4447;color:#5eead4;font-weight:700;font-size:11px;padding:3px 9px;border-radius:999px;border:1.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.28);white-space:nowrap;}
-  .leaflet-popup-content{font-size:12.5px;line-height:1.38;}
-  .cb-fallback-msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;color:#334155;font-size:13px;background:#e2e8f0;}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#e5e7eb;font-family:-apple-system,Roboto,sans-serif;overflow:hidden;touch-action:none;user-select:none;}
+  #map{position:relative;}
+  #tiles,#overlay,#markers{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;}
+  #tiles img{position:absolute;width:256px;height:256px;pointer-events:none;border:0;margin:0;padding:0;}
+  #overlay{pointer-events:none;}
+  .cb-marker{position:absolute;transform:translate(-50%,-50%);cursor:pointer;z-index:10;}
+  .cb-dot-blue{width:20px;height:20px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 6px rgba(26,115,232,0.28),0 2px 6px rgba(0,0,0,0.35);animation:cbPulse 2s infinite;}
+  .cb-dot-red{width:20px;height:20px;border-radius:50%;background:#ea4335;border:3px solid #fff;box-shadow:0 0 0 5px rgba(234,67,53,0.25),0 2px 6px rgba(0,0,0,0.35);}
+  @keyframes cbPulse{0%{box-shadow:0 0 0 0 rgba(26,115,232,0.55),0 2px 6px rgba(0,0,0,0.35);}70%{box-shadow:0 0 0 13px rgba(26,115,232,0),0 2px 6px rgba(0,0,0,0.35);}100%{box-shadow:0 0 0 0 rgba(26,115,232,0),0 2px 6px rgba(0,0,0,0.35);}}
+  .cb-pin-tag{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);background:rgba(15,23,42,0.88);color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;white-space:nowrap;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,0.3);}
+  .cb-ride-label{position:absolute;transform:translate(-50%,-50%);background:#0b4447;color:#5eead4;font-weight:700;font-size:11px;padding:3px 9px;border-radius:999px;border:1.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:nowrap;z-index:15;pointer-events:none;}
+  #popup{position:absolute;z-index:25;display:none;background:#fff;color:#0f172a;padding:8px 11px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.24);font-size:12px;line-height:1.38;max-width:220px;transform:translate(-50%,calc(-100% - 18px));pointer-events:auto;}
+  #popup:after{content:'';position:absolute;left:50%;bottom:-6px;transform:translateX(-50%);border:6px solid transparent;border-bottom:0;border-top-color:#fff;}
+  #zoom-ctrls{position:absolute;right:10px;bottom:22px;z-index:20;display:flex;flex-direction:column;gap:6px;}
+  .zbtn{width:34px;height:34px;border-radius:10px;border:0;background:rgba(255,255,255,0.95);color:#0f172a;font-size:20px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;padding:0;line-height:1;}
+  .zbtn:active{background:#e2e8f0;}
+  #attr{position:absolute;left:6px;bottom:4px;z-index:18;background:rgba(255,255,255,0.82);color:#334155;font-size:9px;padding:1px 5px;border-radius:4px;pointer-events:none;}
 </style>
 </head>
 <body>
-<div id="map"></div>
+<div id="map">
+  <div id="tiles"></div>
+  <svg id="overlay"></svg>
+  <div id="markers"></div>
+  <div id="popup"></div>
+  <div id="zoom-ctrls">
+    <button class="zbtn" type="button" onclick="zoomBy(1)">+</button>
+    <button class="zbtn" type="button" onclick="zoomBy(-1)">&#8722;</button>
+  </div>
+  <div id="attr">Google Maps</div>
+</div>
 <script>
-  var map, markerLayer, rideLayer, currentBaseLayer, fallbackBaseLayer, meMarker, markersByUid = {}, fittedOnce = false, activeStyle = 'street', tileErrorCount = 0;
+(function(){
+  var mapEl = document.getElementById('map');
+  var tilesEl = document.getElementById('tiles');
+  var overlayEl = document.getElementById('overlay');
+  var markersEl = document.getElementById('markers');
+  var popupEl = document.getElementById('popup');
 
-  function makeBaseLayer(style) {
-    if (style === 'sat') {
-      return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-        maxZoom: 19, crossOrigin: true, attribution: 'Esri Satellite'
-      });
-    }
-    if (style === 'light') {
-      return L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-        subdomains: 'abcd', maxZoom: 20, crossOrigin: true, attribution: '© CartoDB'
-      });
-    }
-    return L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      subdomains: 'abcd', maxZoom: 20, crossOrigin: true, attribution: '© CartoDB'
-    });
+  var centerLat = 22.5726, centerLon = 88.3639, zoom = 5;
+  var activeStyle = 'street';
+  var meData = null, usersData = [], rideState = null, fittedOnce = false, popupTarget = null;
+
+  function lyrsFor(style) {
+    if (style === 'sat') return 'y';
+    if (style === 'terrain') return 'p';
+    return 'm';
   }
-
-  function attachFallback(layer) {
-    layer.on('tileerror', function() {
-      tileErrorCount++;
-      if (tileErrorCount >= 4 && !fallbackBaseLayer && activeStyle !== 'sat') {
-        fallbackBaseLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
-          maxZoom: 19, crossOrigin: true, attribution: 'Esri Streets'
-        }).addTo(map);
-      }
-    });
+  function clampLat(lat) { return Math.max(-85.0511, Math.min(85.0511, lat)); }
+  function normLon(lon) { var x = lon; while (x > 180) x -= 360; while (x < -180) x += 360; return x; }
+  function lngToX(lon, z) { return (lon + 180) / 360 * 256 * Math.pow(2, z); }
+  function latToY(lat, z) {
+    var rad = clampLat(lat) * Math.PI / 180;
+    return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * 256 * Math.pow(2, z);
   }
-
-  function bootMap() {
-    if (!window.L) return false;
-    if (map) return true;
-    map = L.map('map', { zoomControl: true, preferCanvas: true }).setView([22.5726, 88.3639], 5);
-    currentBaseLayer = makeBaseLayer(activeStyle);
-    attachFallback(currentBaseLayer);
-    currentBaseLayer.addTo(map);
-    markerLayer = L.layerGroup().addTo(map);
-    rideLayer = L.layerGroup().addTo(map);
-    setTimeout(function(){ map.invalidateSize(); }, 250);
-    setTimeout(function(){ map.invalidateSize(); }, 750);
-    return true;
+  function xToLng(x, z) { return x / (256 * Math.pow(2, z)) * 360 - 180; }
+  function yToLat(y, z) {
+    var n = Math.PI - 2 * Math.PI * y / (256 * Math.pow(2, z));
+    return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
   }
-
-  function loadFallbackCdn() {
-    if (window.L) { bootMap(); return; }
-    var c = document.createElement('link');
-    c.rel = 'stylesheet';
-    c.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
-    document.head.appendChild(c);
-    var s = document.createElement('script');
-    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
-    s.onload = function(){ bootMap(); };
-    s.onerror = function(){
-      document.getElementById('map').innerHTML = '<div class="cb-fallback-msg">Map engine could not load. Check internet connection and tap Reload.</div>';
+  function latLonToScreen(lat, lon) {
+    var w = mapEl.clientWidth || 360, h = mapEl.clientHeight || 320;
+    return {
+      x: (lngToX(lon, zoom) - lngToX(centerLon, zoom)) + w / 2,
+      y: (latToY(lat, zoom) - latToY(centerLat, zoom)) + h / 2
     };
-    document.head.appendChild(s);
   }
-
-  if (!bootMap()) {
-    setTimeout(loadFallbackCdn, 900);
-  }
-
-  function esc(s){ return String(s||'').replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-
-  window.cbSetStyle = function(style) {
-    activeStyle = style || 'street';
-    if (!map || !window.L) return;
-    if (currentBaseLayer) map.removeLayer(currentBaseLayer);
-    if (fallbackBaseLayer) { map.removeLayer(fallbackBaseLayer); fallbackBaseLayer = null; }
-    tileErrorCount = 0;
-    currentBaseLayer = makeBaseLayer(activeStyle);
-    attachFallback(currentBaseLayer);
-    currentBaseLayer.addTo(map);
-    currentBaseLayer.bringToBack();
-  };
-
-  window.cbInvalidate = function() {
-    if (map) {
-      setTimeout(function(){ map.invalidateSize(); }, 180);
-      setTimeout(function(){ map.invalidateSize(); }, 420);
-    }
-  };
-
-  window.cbUpdateMap = function(meJson, usersJson, forceFit){
-    if (!bootMap()) return;
-    var me = meJson && meJson !== 'null' ? JSON.parse(meJson) : null;
-    var users = usersJson ? JSON.parse(usersJson) : [];
-    markerLayer.clearLayers();
-    markersByUid = {};
-    var bounds = [];
-    if (me && typeof me.lat === 'number' && typeof me.lon === 'number') {
-      var blueIcon = L.divIcon({ className: '', html: '<div class="cb-dot-blue"></div>', iconSize: [24,24], iconAnchor: [12,12] });
-      meMarker = L.marker([me.lat, me.lon], { icon: blueIcon }).addTo(markerLayer)
-        .bindPopup('<b style="color:#2563eb">● My Location (You)</b><br/>' + me.lat.toFixed(5) + ', ' + me.lon.toFixed(5));
-      bounds.push([me.lat, me.lon]);
-    }
-    users.forEach(function(u){
-      if (typeof u.lat !== 'number' || typeof u.lon !== 'number') return;
-      var redIcon = L.divIcon({ className: '', html: '<div class="cb-dot-red"></div>', iconSize: [24,24], iconAnchor: [12,12] });
-      var badge = u.isOwner ? ' <span style="color:#f59e0b">★</span>' : (u.verified ? ' <span style="color:#1d9bf0">✓</span>' : '');
-      var distHtml = u.dist ? '<br/><b style="color:#0b4447">' + esc(u.dist) + ' away</b>' : '';
-      var m = L.marker([u.lat, u.lon], { icon: redIcon }).addTo(markerLayer)
-        .bindPopup('<b style="color:#dc2626">● ' + esc(u.name) + badge + '</b>' + distHtml + '<br/>' + u.lat.toFixed(5) + ', ' + u.lon.toFixed(5));
-      markersByUid[u.uid] = m;
-      bounds.push([u.lat, u.lon]);
+  function esc(s) {
+    return String(s || '').replace(/[&<>"']/g, function(c) {
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
     });
-    if (bounds.length && (!fittedOnce || forceFit)) {
-      try {
-        if (bounds.length === 1) map.setView(bounds[0], 15);
-        else map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
-        fittedOnce = true;
-      } catch(e){}
+  }
+
+  function tileUrl(tx, ty, z, sIdx) {
+    var s = ((sIdx % 4) + 4) % 4;
+    return 'https://mt' + s + '.google.com/vt/lyrs=' + lyrsFor(activeStyle) + '&hl=en&x=' + tx + '&y=' + ty + '&z=' + z;
+  }
+
+  function renderTiles() {
+    var w = mapEl.clientWidth || 360, h = mapEl.clientHeight || 320;
+    var n = Math.pow(2, zoom);
+    var cx = lngToX(centerLon, zoom), cy = latToY(centerLat, zoom);
+    var x0 = cx - w / 2, y0 = cy - h / 2;
+    var minTx = Math.floor(x0 / 256), maxTx = Math.floor((x0 + w) / 256);
+    var minTy = Math.max(0, Math.floor(y0 / 256)), maxTy = Math.min(n - 1, Math.floor((y0 + h) / 256));
+    var frag = document.createDocumentFragment();
+    for (var ty = minTy; ty <= maxTy; ty++) {
+      for (var tx = minTx; tx <= maxTx; tx++) {
+        var wx = ((tx % n) + n) % n;
+        var img = document.createElement('img');
+        var host = (wx + ty) & 3;
+        img.src = tileUrl(wx, ty, zoom, host);
+        img.style.left = Math.round(tx * 256 - x0) + 'px';
+        img.style.top = Math.round(ty * 256 - y0) + 'px';
+        img.dataset.retried = '0';
+        img.dataset.wx = wx; img.dataset.ty = ty; img.dataset.z = zoom; img.dataset.h = host;
+        img.onerror = function() {
+          if (this.dataset.retried === '0') {
+            this.dataset.retried = '1';
+            var nh = (parseInt(this.dataset.h, 10) + 1) & 3;
+            this.src = tileUrl(this.dataset.wx, this.dataset.ty, parseInt(this.dataset.z, 10), nh);
+          }
+        };
+        frag.appendChild(img);
+      }
     }
+    tilesEl.innerHTML = '';
+    tilesEl.appendChild(frag);
+  }
+
+  function renderPopup() {
+    if (!popupTarget) { popupEl.style.display = 'none'; return; }
+    var p = latLonToScreen(popupTarget.lat, popupTarget.lon);
+    popupEl.style.left = p.x + 'px';
+    popupEl.style.top = p.y + 'px';
+    popupEl.innerHTML = popupTarget.html;
+    popupEl.style.display = 'block';
+  }
+
+  function renderMarkers() {
+    var w = mapEl.clientWidth || 360, h = mapEl.clientHeight || 320;
+    overlayEl.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    overlayEl.innerHTML = '';
+    markersEl.innerHTML = '';
+
+    if (rideState && rideState.me && rideState.tgt) {
+      var p1 = latLonToScreen(rideState.me.lat, rideState.me.lon);
+      var p2 = latLonToScreen(rideState.tgt.lat, rideState.tgt.lon);
+      var line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', p1.x); line.setAttribute('y1', p1.y);
+      line.setAttribute('x2', p2.x); line.setAttribute('y2', p2.y);
+      line.setAttribute('stroke', '#1a73e8'); line.setAttribute('stroke-width', '5');
+      line.setAttribute('stroke-dasharray', '10,8'); line.setAttribute('stroke-linecap', 'round');
+      overlayEl.appendChild(line);
+      var lbl = document.createElement('div');
+      lbl.className = 'cb-ride-label';
+      lbl.style.left = ((p1.x + p2.x) / 2) + 'px';
+      lbl.style.top = ((p1.y + p2.y) / 2) + 'px';
+      lbl.textContent = '\uD83C\uDFC1 ' + (rideState.label || '');
+      markersEl.appendChild(lbl);
+    }
+
+    if (meData && typeof meData.lat === 'number' && typeof meData.lon === 'number') {
+      var pm = latLonToScreen(meData.lat, meData.lon);
+      var dm = document.createElement('div');
+      dm.className = 'cb-marker';
+      dm.style.left = pm.x + 'px'; dm.style.top = pm.y + 'px';
+      dm.innerHTML = '<div class="cb-dot-blue"></div><div class="cb-pin-tag" style="background:#1a73e8">You</div>';
+      dm.onclick = function(ev) {
+        ev.stopPropagation();
+        popupTarget = {
+          uid: '__me__', lat: meData.lat, lon: meData.lon,
+          html: '<b style="color:#1a73e8">&#9679; My Location (You)</b><br/>' + meData.lat.toFixed(5) + ', ' + meData.lon.toFixed(5)
+        };
+        renderPopup();
+      };
+      markersEl.appendChild(dm);
+    }
+
+    usersData.forEach(function(u) {
+      if (typeof u.lat !== 'number' || typeof u.lon !== 'number') return;
+      var pu = latLonToScreen(u.lat, u.lon);
+      var du = document.createElement('div');
+      du.className = 'cb-marker';
+      du.style.left = pu.x + 'px'; du.style.top = pu.y + 'px';
+      var shortName = String(u.name || 'User').slice(0, 14);
+      du.innerHTML = '<div class="cb-dot-red"></div><div class="cb-pin-tag">' + esc(shortName) + '</div>';
+      du.onclick = function(ev) {
+        ev.stopPropagation();
+        var badge = u.isOwner ? ' <span style="color:#f59e0b">&#9733;</span>' : (u.verified ? ' <span style="color:#1d9bf0">&#10003;</span>' : '');
+        var distHtml = u.dist ? '<br/><b style="color:#0b4447">' + esc(u.dist) + ' away</b>' : '';
+        popupTarget = {
+          uid: u.uid, lat: u.lat, lon: u.lon,
+          html: '<b style="color:#ea4335">&#9679; ' + esc(u.name) + badge + '</b>' + distHtml + '<br/>' + u.lat.toFixed(5) + ', ' + u.lon.toFixed(5)
+        };
+        renderPopup();
+      };
+      markersEl.appendChild(du);
+    });
+    renderPopup();
+  }
+
+  function render() { renderTiles(); renderMarkers(); }
+
+  function fitPoints(pts, maxZ) {
+    if (!pts || !pts.length) return;
+    if (pts.length === 1) {
+      centerLat = clampLat(pts[0][0]); centerLon = normLon(pts[0][1]); zoom = Math.min(maxZ || 16, 15);
+      render(); return;
+    }
+    var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    pts.forEach(function(p) {
+      if (p[0] < minLat) minLat = p[0]; if (p[0] > maxLat) maxLat = p[0];
+      if (p[1] < minLon) minLon = p[1]; if (p[1] > maxLon) maxLon = p[1];
+    });
+    centerLat = clampLat((minLat + maxLat) / 2);
+    centerLon = normLon((minLon + maxLon) / 2);
+    var w = Math.max(200, (mapEl.clientWidth || 360) - 96);
+    var h = Math.max(160, (mapEl.clientHeight || 320) - 96);
+    var best = 3;
+    for (var z = Math.min(maxZ || 16, 18); z >= 3; z--) {
+      var dx = Math.abs(lngToX(maxLon, z) - lngToX(minLon, z));
+      var dy = Math.abs(latToY(minLat, z) - latToY(maxLat, z));
+      if (dx <= w && dy <= h) { best = z; break; }
+    }
+    zoom = best;
+    render();
+  }
+
+  window.zoomBy = function(dz) {
+    zoom = Math.max(3, Math.min(19, zoom + dz));
+    render();
   };
 
+  // Drag / pinch-zoom / double-tap interaction
+  var dragging = false, lastX = 0, lastY = 0, pinchDist = 0, lastTap = 0;
+  function dist2(t1, t2) {
+    var dx = t1.clientX - t2.clientX, dy = t1.clientY - t2.clientY;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+  mapEl.addEventListener('click', function() { popupTarget = null; renderPopup(); });
+  mapEl.addEventListener('touchstart', function(e) {
+    if (e.target && e.target.classList && e.target.classList.contains('zbtn')) return;
+    if (e.touches.length === 1) {
+      dragging = true; lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+      var now = Date.now();
+      if (now - lastTap < 280) { zoomBy(1); }
+      lastTap = now;
+    } else if (e.touches.length === 2) {
+      dragging = false; pinchDist = dist2(e.touches[0], e.touches[1]);
+    }
+  }, { passive: true });
+  mapEl.addEventListener('touchmove', function(e) {
+    if (dragging && e.touches.length === 1) {
+      var dx = e.touches[0].clientX - lastX, dy = e.touches[0].clientY - lastY;
+      lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+      centerLon = normLon(xToLng(lngToX(centerLon, zoom) - dx, zoom));
+      centerLat = clampLat(yToLat(latToY(centerLat, zoom) - dy, zoom));
+      render();
+    } else if (e.touches.length === 2) {
+      var d = dist2(e.touches[0], e.touches[1]);
+      if (pinchDist > 0 && d / pinchDist > 1.32) { pinchDist = d; zoomBy(1); }
+      else if (pinchDist > 0 && d / pinchDist < 0.74) { pinchDist = d; zoomBy(-1); }
+    }
+  }, { passive: true });
+  mapEl.addEventListener('touchend', function() { dragging = false; pinchDist = 0; }, { passive: true });
+
+  window.cbSetStyle = function(style) { activeStyle = style || 'street'; render(); };
+  window.cbInvalidate = function() { setTimeout(render, 120); setTimeout(render, 380); };
+  window.cbUpdateMap = function(meJson, usersJson, forceFit) {
+    meData = meJson && meJson !== 'null' ? JSON.parse(meJson) : null;
+    usersData = usersJson ? JSON.parse(usersJson) : [];
+    var pts = [];
+    if (meData && typeof meData.lat === 'number' && typeof meData.lon === 'number') pts.push([meData.lat, meData.lon]);
+    usersData.forEach(function(u) { if (typeof u.lat === 'number' && typeof u.lon === 'number') pts.push([u.lat, u.lon]); });
+    if (pts.length && (!fittedOnce || forceFit)) { fittedOnce = true; fitPoints(pts, 16); }
+    else { renderMarkers(); }
+  };
   window.cbSetRideTarget = function(meJson, targetJson, distLabel) {
-    if (!bootMap() || !rideLayer) return;
-    rideLayer.clearLayers();
     var me = meJson && meJson !== 'null' ? JSON.parse(meJson) : null;
     var tgt = targetJson && targetJson !== 'null' ? JSON.parse(targetJson) : null;
-    if (!me || !tgt) return;
-    var p1 = [me.lat, me.lon];
-    var p2 = [tgt.lat, tgt.lon];
-    L.polyline([p1, p2], { color: '#0284c7', weight: 5, opacity: 0.9, dashArray: '10,8' }).addTo(rideLayer);
-    var mid = [(me.lat + tgt.lat) / 2, (me.lon + tgt.lon) / 2];
-    var labelIcon = L.divIcon({ className: '', html: '<div class="cb-ride-label">🏁 ' + esc(distLabel || '') + '</div>', iconAnchor: [48, 12] });
-    L.marker(mid, { icon: labelIcon, interactive: false }).addTo(rideLayer);
-    try { map.fitBounds([p1, p2], { padding: [52, 52], maxZoom: 17 }); } catch(e){}
+    if (!me || !tgt) { rideState = null; renderMarkers(); return; }
+    rideState = { me: me, tgt: tgt, label: distLabel || '' };
+    fitPoints([[me.lat, me.lon], [tgt.lat, tgt.lon]], 17);
+  };
+  window.cbClearRide = function() { rideState = null; renderMarkers(); };
+  window.cbFocusUser = function(uid, lat, lon) {
+    centerLat = clampLat(lat); centerLon = normLon(lon); zoom = 16;
+    var u = usersData.filter(function(it){ return it.uid === uid; })[0];
+    if (u) {
+      var badge = u.isOwner ? ' <span style="color:#f59e0b">&#9733;</span>' : (u.verified ? ' <span style="color:#1d9bf0">&#10003;</span>' : '');
+      var distHtml = u.dist ? '<br/><b style="color:#0b4447">' + esc(u.dist) + ' away</b>' : '';
+      popupTarget = { uid: uid, lat: lat, lon: lon, html: '<b style="color:#ea4335">&#9679; ' + esc(u.name) + badge + '</b>' + distHtml + '<br/>' + lat.toFixed(5) + ', ' + lon.toFixed(5) };
+    }
+    render();
+  };
+  window.cbFocusMe = function(lat, lon) {
+    centerLat = clampLat(lat); centerLon = normLon(lon); zoom = 16;
+    popupTarget = { uid: '__me__', lat: lat, lon: lon, html: '<b style="color:#1a73e8">&#9679; My Location (You)</b><br/>' + lat.toFixed(5) + ', ' + lon.toFixed(5) };
+    render();
   };
 
-  window.cbClearRide = function() {
-    if (rideLayer) rideLayer.clearLayers();
-  };
-
-  window.cbFocusUser = function(uid, lat, lon){
-    if (!map) return;
-    map.flyTo([lat, lon], 16, { duration: 0.6 });
-    setTimeout(function(){ if (markersByUid[uid]) markersByUid[uid].openPopup(); }, 380);
-  };
-
-  window.cbFocusMe = function(lat, lon){
-    if (!map) return;
-    map.flyTo([lat, lon], 16, { duration: 0.6 });
-    setTimeout(function(){ if (meMarker) meMarker.openPopup(); }, 380);
-  };
+  render();
+  setTimeout(render, 260);
+  setTimeout(render, 700);
+})();
 </script>
 </body>
 </html>
@@ -472,7 +600,7 @@ fun SharedLocationsScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("street" to "Street", "sat" to "Satellite", "light" to "Clean").forEach { (key, lbl) ->
+                        listOf("street" to "Google Map", "sat" to "Satellite", "terrain" to "Terrain").forEach { (key, lbl) ->
                             FilterChip(
                                 selected = mapStyle == key,
                                 onClick = {
@@ -486,22 +614,23 @@ fun SharedLocationsScreen(
                 }
             }
 
-            // Embedded Interactive Flexible Map (CartoDB Voyager + Esri Satellite fallback)
+            // Embedded Interactive Google Maps Tile Engine (zero external CDN, works on all devices)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize()
                     .height(if (mapExpanded) 500.dp else 320.dp)
-                    .background(Color(0xFFDBEAFE))
+                    .background(Color(0xFFE5E7EB))
             ) {
                 key(reloadKey) {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.databaseEnabled = true
+                                settings.loadsImagesAutomatically = true
+                                settings.blockNetworkImage = false
                                 settings.allowFileAccess = false
                                 settings.loadWithOverviewMode = true
                                 settings.useWideViewPort = true
@@ -525,8 +654,8 @@ fun SharedLocationsScreen(
                                     }
                                 }
                                 loadDataWithBaseURL(
-                                    "https://owner.messaging.codebihin.in/",
-                                    LEAFLET_MAP_HTML,
+                                    "https://www.google.com/",
+                                    GOOGLE_MAP_HTML,
                                     "text/html",
                                     "UTF-8",
                                     null
