@@ -142,6 +142,7 @@ fun CreateGroupScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GroupChatScreen(
     groupId: String,
@@ -155,6 +156,7 @@ fun GroupChatScreen(
     onOpenGroupInfo: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var messages by remember(groupId) { mutableStateOf<List<GroupMessage>>(emptyList()) }
     var chatError by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
