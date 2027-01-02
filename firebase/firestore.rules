@@ -55,6 +55,8 @@ service cloud.firestore {
     //     - disabled, accountDeleted: bool (owner-updatable)
     //     - forceLogout: bool (owner-updatable; non-blocked/non-suspended self may ONLY clear true -> false)
     //     - tokensInvalidBeforeMs: int >= 0 (owner-updatable)
+    //     - verified?: bool, verifiedReason?: string <= 200, verifiedByUid?: auth.uid,
+    //       verifiedAt?: timestamp (request.time), verifiedAtMs?: int 0..4102444800000 (owner-only)
     //     - approvedByUid, rejectedByUid, blockedByUid, unblockedByUid, suspendedByUid: auth.uid (owner-updatable)
     //     - blockedByEmail: string <= 254 matching owner token email (owner-updatable)
     //     - approvedAt, rejectedAt, blockedAt, unblockedAt, suspendedAt, forceLogoutAt, deletedAt: timestamp|null
@@ -68,7 +70,9 @@ service cloud.firestore {
     // Collection: publicProfiles/{uid}
     //   Fields (NO PII — no email, no phone):
     //     - uid (immutable, == doc id), displayName? (1..80), drivePhotoFileId? (<= 200 | null),
-    //       photoUrl? (<= 1000 | null), accountStatus (enum; self MUST match users/{uid}.accountStatus),
+    //       photoUrl? (<= 1000 | null), accountStatus (enum; required for self, MUST match users/{uid}.accountStatus),
+    //       verified? (bool), verifiedReason? (<= 200), verifiedByUid? (auth.uid),
+    //       verifiedAt? (timestamp == request.time), verifiedAtMs? (int 0..4102444800000) (owner-only),
     //       createdAt? (immutable timestamp), updatedAt? (recent/server timestamp)
     //   Access: read by owner, self, or approved user (ONLY where accountStatus == 'APPROVED');
     //           create/update by owner or self (matching users/{uid}.accountStatus);
@@ -129,7 +133,9 @@ service cloud.firestore {
     //           screenshotProtection? (bool), internalLocationTracking? (bool), walkieEnabled? (bool),
     //           callingEnabled? (bool), liveLocationEnabled? (bool), mediaSharingEnabled? (bool),
     //           primaryColorHex? (hex <= 16), minAppVersionCode? (int 0..1000000),
-    //           appNotice? (<= 500), maintenanceMessage? (<= 500), updatedAt? (recent/server timestamp)
+    //           appNotice? (<= 500), maintenanceMessage? (<= 500), aboutText? (<= 2000),
+    //           privacyPolicyText? (<= 8000), contactEmail? (''|email <= 160),
+    //           appWebsiteUrl? (''|https:// <= 500), updatedAt? (recent/server timestamp)
     //   Access: read by owner, or public for docId == 'global' only (pre-login maintenance screen);
     //           create/update by owner only for docId == 'global'; delete denied.
     //
@@ -186,8 +192,8 @@ service cloud.firestore {
     //           create by approved uploader; update denied.
     //
     // Collection: statuses/{statusId} (author/owner private) & statusInbox/{viewerUid}/items/{statusId} (per-viewer inbox)
-    //   Fields: uid, displayName?, type enum ['TEXT','IMAGE'], text? (<= 500), bgColor? (<= 120),
-    //           mediaUrl? (''|https:// <= 2000), musicTitle?, musicArtist?, musicUrl? (''|https:// <= 2000),
+    //   Fields: uid, displayName?, type enum ['TEXT','IMAGE','VIDEO'], text? (<= 500), bgColor? (<= 120),
+    //           mediaUrl? (''|Supabase chat-media https:// <= 2000 for IMAGE/VIDEO), musicTitle?, musicArtist?, musicUrl? (''|https:// <= 2000),
     //           createdAtMs (immutable), expiresAtMs (<= createdAtMs + 24h)
     //   Subcollection: statuses/{statusId}/viewers/{viewerUid} (private read receipts; viewerUid, viewedAtMs)
     //
@@ -294,12 +300,16 @@ service cloud.firestore {
 
     function matchesExpectedRegistrationStatus(status) {
       return (
-        (!exists(/databases/$(database)/documents/systemSettings/global)
-          || get(/databases/$(database)/documents/systemSettings/global).data.get('requireApproval', true) != false)
+        (
+          !exists(/databases/$(database)/documents/systemSettings/global)
+          || get(/databases/$(database)/documents/systemSettings/global).data.get('requireApproval', true) != false
+          || request.auth.token.get('email_verified', false) != true
+        )
         && status == 'PENDING_APPROVAL'
       ) || (
         exists(/databases/$(database)/documents/systemSettings/global)
         && get(/databases/$(database)/documents/systemSettings/global).data.get('requireApproval', true) == false
+        && request.auth.token.get('email_verified', false) == true
         && status == 'APPROVED'
       );
     }
@@ -463,6 +473,47 @@ service cloud.firestore {
         || data[field] == null
         || data[field] == ''
         || isValidHttpsUrl(data[field], maxLen);
+    }
+
+    function isValidStickerUrl(url) {
+      return isValidHttpsUrl(url, 2000)
+        && url.matches('^https://fonts\\.gstatic\\.com/s/e/notoemoji/[A-Za-z0-9_./-]+\\.png$')
+        && !url.matches('(?s).*[.][.].*');
+    }
+
+    function isValidSupabaseChatMediaOrFileUrl(url) {
+      return isValidHttpsUrl(url, 2000)
+        && url.matches('^https://wfjwiezwzidjuggetowf\\.supabase\\.co/storage/v1/object/public/(chat-media|chat-files)/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+        && !url.matches('(?s).*[.][.].*');
+    }
+
+    function isValidLocationUrl(url) {
+      return isValidHttpsUrl(url, 2000)
+        && url.matches('^https://(maps\\.google\\.com|www\\.google\\.com/maps)([/?#][^\\s]*)?$')
+        && !url.matches('^https://[^/]+[^?#]*//.*')
+        && !url.matches('(?s).*[.][.].*')
+        && !url.matches('(?s).*(%2[eE]|%252[eE]|%2525|%2[fF]|%252[fF]|%5[cC]|%255[cC]|[\\\\]).*');
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string && (
+        url == ''
+        || (
+          isValidHttpsUrl(url, 1000)
+          && (
+            url.matches('^https://wfjwiezwzidjuggetowf\\.supabase\\.co/storage/v1/object/public/profile-pics/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+            || url.matches('^https://(lh3\\.googleusercontent\\.com/|drive\\.google\\.com/|avatars\\.githubusercontent\\.com/|i\\.imgur\\.com/|priyabratacare-source\\.github\\.io/|res\\.cloudinary\\.com/|images\\.unsplash\\.com/)[^\\s]+$')
+          )
+          && !url.matches('(?s).*[.][.].*')
+          && !url.matches('(?s).*(%2[eE]|%252[eE]|%2525|%2[fF]|%252[fF]|%5[cC]|%255[cC]|[\\\\]).*')
+        )
+      );
+    }
+
+    function isValidOptionalPhotoUrl(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isValidPhotoUrl(data[field]);
     }
 
     function isValidOptionalString(data, field, maxLen) {
@@ -649,7 +700,7 @@ service cloud.firestore {
           && isValidNotificationPreferences(data.notificationPreferences)
         ))
         && (!affected.hasAny(['drivePhotoFileId']) || isValidOptionalNullableString(data, 'drivePhotoFileId', 200))
-        && (!affected.hasAny(['photoUrl']) || isValidOptionalHttpsUrl(data, 'photoUrl', 1000))
+        && (!affected.hasAny(['photoUrl']) || isValidOptionalPhotoUrl(data, 'photoUrl'))
         && (!affected.hasAny(['fcmTokens']) || (
           'fcmTokens' in data && isValidFcmTokens(data.fcmTokens)
         ))
@@ -662,6 +713,19 @@ service cloud.firestore {
           'updatedAt' in data
           && isValidRecentOrServerTimestamp(data.updatedAt)
         ));
+    }
+
+    // Enforces verified == false clears verifiedReason/verifiedAtMs when affected,
+    // and verified == true requires recent verifiedAtMs when verifiedAtMs is updated.
+    function isValidVerificationOnUpdate(data, affected) {
+      return (
+        data.get('verified', false) == true
+        && (!affected.hasAny(['verifiedAtMs']) || ('verifiedAtMs' in data && isValidRecentEpochMs(data.verifiedAtMs)))
+      ) || (
+        data.get('verified', false) == false
+        && (!affected.hasAny(['verified', 'verifiedReason']) || !('verifiedReason' in data) || data.verifiedReason == '')
+        && (!affected.hasAny(['verified', 'verifiedAtMs']) || !('verifiedAtMs' in data) || data.verifiedAtMs == 0)
+      );
     }
 
     // /users/{uid}: owner update restricted strictly to moderation/lifecycle fields.
@@ -683,6 +747,11 @@ service cloud.firestore {
         'forceLogout',
         'accountDeleted',
         'tokensInvalidBeforeMs',
+        'verified',
+        'verifiedReason',
+        'verifiedByUid',
+        'verifiedAt',
+        'verifiedAtMs',
         'approvedByUid',
         'rejectedByUid',
         'blockedByUid',
@@ -713,7 +782,7 @@ service cloud.firestore {
         && (!affected.hasAny(['phone']) || isValidOptionalNullableString(data, 'phone', 32))
         && (!affected.hasAny(['phoneE164Masked']) || isValidOptionalNullableString(data, 'phoneE164Masked', 32))
         && (!affected.hasAny(['phonePacket']) || isValidOptionalNullableString(data, 'phonePacket', 16))
-        && (!affected.hasAny(['photoUrl']) || isValidOptionalHttpsUrl(data, 'photoUrl', 1000))
+        && (!affected.hasAny(['photoUrl']) || isValidOptionalPhotoUrl(data, 'photoUrl'))
         && (!affected.hasAny(['drivePhotoFileId']) || isValidOptionalNullableString(data, 'drivePhotoFileId', 200))
         && (!affected.hasAny(['displayName']) || (
           'displayName' in data
@@ -727,6 +796,29 @@ service cloud.firestore {
         && (!affected.hasAny(['tokensInvalidBeforeMs']) || (
           'tokensInvalidBeforeMs' in data && isValidEpochMs(data.tokensInvalidBeforeMs)
         ))
+        && (!affected.hasAny(['verified']) || ('verified' in data && data.verified is bool))
+        && (!affected.hasAny(['verifiedReason']) || (
+          'verifiedReason' in data
+          && data.verifiedReason is string
+          && data.verifiedReason.size() <= 200
+        ))
+        && (!affected.hasAny(['verifiedByUid']) || (
+          'verifiedByUid' in data
+          && data.verifiedByUid is string
+          && data.verifiedByUid == request.auth.uid
+        ))
+        && (!affected.hasAny(['verifiedAt']) || (
+          'verifiedAt' in data
+          && data.verifiedAt is timestamp
+          && data.verifiedAt == request.time
+        ))
+        && (!affected.hasAny(['verifiedAtMs']) || (
+          'verifiedAtMs' in data
+          && data.verifiedAtMs is int
+          && data.verifiedAtMs >= 0
+          && data.verifiedAtMs <= 4102444800000
+        ))
+        && isValidVerificationOnUpdate(data, affected)
         && (!affected.hasAny(['approvedByUid']) || ('approvedByUid' in data && data.approvedByUid == request.auth.uid))
         && (!affected.hasAny(['rejectedByUid']) || ('rejectedByUid' in data && data.rejectedByUid == request.auth.uid))
         && (!affected.hasAny(['blockedByUid']) || ('blockedByUid' in data && data.blockedByUid == request.auth.uid))
@@ -755,10 +847,16 @@ service cloud.firestore {
           'drivePhotoFileId',
           'photoUrl',
           'accountStatus',
+          'verified',
+          'verifiedReason',
+          'verifiedByUid',
+          'verifiedAt',
+          'verifiedAtMs',
           'createdAt',
           'updatedAt'
         ])
-        && hasRequiredFields(['uid', 'accountStatus'])
+        && hasRequiredFields(['uid'])
+        && (isOwner() || ('accountStatus' in data))
         && data.uid is string
         && data.uid == uid
         && (!('displayName' in data) || (
@@ -767,8 +865,17 @@ service cloud.firestore {
           && data.displayName.size() <= 80
         ))
         && isValidOptionalNullableString(data, 'drivePhotoFileId', 200)
-        && isValidOptionalHttpsUrl(data, 'photoUrl', 1000)
-        && isValidAccountStatus(data.accountStatus)
+        && isValidOptionalPhotoUrl(data, 'photoUrl')
+        && (!('accountStatus' in data) || isValidAccountStatus(data.accountStatus))
+        && (!('verified' in data) || data.verified is bool)
+        && isValidOptionalString(data, 'verifiedReason', 200)
+        && (!('verifiedByUid' in data) || isValidUidString(data.verifiedByUid))
+        && (!('verifiedAt' in data) || data.verifiedAt is timestamp)
+        && (!('verifiedAtMs' in data) || (
+          data.verifiedAtMs is int
+          && data.verifiedAtMs >= 0
+          && data.verifiedAtMs <= 4102444800000
+        ))
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -1220,9 +1327,24 @@ service cloud.firestore {
         && data.text.size() <= 4000
         && (!('messageType' in data) || (
           data.messageType is string
-          && data.messageType in ['TEXT', 'IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'SYSTEM']
+          && data.messageType in ['TEXT', 'IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'STICKER', 'SYSTEM']
           && (data.messageType != 'SYSTEM' || isOwner())
+          && (data.messageType != 'STICKER' || ('mediaUrl' in data && isValidStickerUrl(data.mediaUrl)))
         ))
+        && (
+          !(data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO'])
+          || data.get('mediaUrl', '') in ['', null]
+          || isValidSupabaseChatMediaOrFileUrl(data.mediaUrl)
+        )
+        && (
+          data.get('messageType', 'TEXT') != 'LOCATION'
+          || data.get('mediaUrl', '') in ['', null]
+          || isValidLocationUrl(data.mediaUrl)
+        )
+        && (
+          data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'STICKER']
+          || data.get('mediaUrl', '') in ['', null]
+        )
         && isValidOptionalHttpsUrl(data, 'mediaUrl', 2000)
         && isValidOptionalString(data, 'mediaName', 255)
         && (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
@@ -1400,6 +1522,10 @@ service cloud.firestore {
           'minAppVersionCode',
           'appNotice',
           'maintenanceMessage',
+          'aboutText',
+          'privacyPolicyText',
+          'contactEmail',
+          'appWebsiteUrl',
           'updatedAt'
         ])
         && hasRequiredFields([
@@ -1422,6 +1548,30 @@ service cloud.firestore {
         && (!('minAppVersionCode' in data) || (data.minAppVersionCode is int && data.minAppVersionCode >= 0 && data.minAppVersionCode <= 1000000))
         && isValidOptionalString(data, 'appNotice', 500)
         && isValidOptionalString(data, 'maintenanceMessage', 500)
+        && isValidOptionalString(data, 'aboutText', 2000)
+        && isValidOptionalString(data, 'privacyPolicyText', 8000)
+        && (!('contactEmail' in data) || (
+          data.contactEmail is string
+          && data.contactEmail.size() <= 160
+          && (
+            data.contactEmail == ''
+            || (
+              data.contactEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+              && !data.contactEmail.matches('(?s).*[?&#].*')
+            )
+          )
+        ))
+        && (!('appWebsiteUrl' in data) || (
+          data.appWebsiteUrl is string
+          && data.appWebsiteUrl.size() <= 500
+          && (
+            data.appWebsiteUrl == ''
+            || (
+              data.appWebsiteUrl.matches('^https://[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+(/[^\\s]*)?$')
+              && !data.appWebsiteUrl.matches('(?s).*[.][.].*')
+            )
+          )
+        ))
         && (!('updatedAt' in data) || isValidRecentOrServerTimestamp(data.updatedAt));
     }
 
@@ -1646,10 +1796,32 @@ service cloud.firestore {
         && (!('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt))
         && (!('updatedAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.updatedAt))
         && (
-          isOwner()
+          (
+            isOwner()
+            && (!('verifiedByUid' in request.resource.data) || request.resource.data.verifiedByUid == request.auth.uid)
+            && (!('verifiedAt' in request.resource.data) || request.resource.data.verifiedAt == request.time)
+            && (
+              (
+                request.resource.data.get('verified', false) == true
+                && (!('verifiedAtMs' in request.resource.data) || isValidRecentEpochMs(request.resource.data.verifiedAtMs))
+              )
+              || (
+                request.resource.data.get('verified', false) == false
+                && (!('verifiedReason' in request.resource.data) || request.resource.data.verifiedReason == '')
+                && (!('verifiedAtMs' in request.resource.data) || request.resource.data.verifiedAtMs == 0)
+              )
+            )
+          )
           || (
             isSelf(uid)
             && isNotAdminAccountBlocked(uid)
+            && !request.resource.data.keys().hasAny([
+              'verified',
+              'verifiedReason',
+              'verifiedByUid',
+              'verifiedAt',
+              'verifiedAtMs'
+            ])
             && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) || !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(request.auth.uid)).data))
             && selfMatchesUserAccountStatus(request.auth.uid, request.resource.data.accountStatus)
           )
@@ -1660,10 +1832,22 @@ service cloud.firestore {
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdAt']) || !('createdAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.createdAt))
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt']) || !('updatedAt' in request.resource.data) || isValidRecentOrServerTimestamp(request.resource.data.updatedAt))
         && (
-          isOwner()
+          (
+            isOwner()
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['verifiedByUid']) || ('verifiedByUid' in request.resource.data && request.resource.data.verifiedByUid == request.auth.uid))
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['verifiedAt']) || ('verifiedAt' in request.resource.data && request.resource.data.verifiedAt == request.time))
+            && isValidVerificationOnUpdate(request.resource.data, request.resource.data.diff(resource.data).affectedKeys())
+          )
           || (
             isSelf(uid)
             && isNotAdminAccountBlocked(uid)
+            && areImmutableFieldsUnchanged([
+              'verified',
+              'verifiedReason',
+              'verifiedByUid',
+              'verifiedAt',
+              'verifiedAtMs'
+            ])
             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
             && !isUserRestrictedOrDeleted(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
             && selfMatchesUserAccountStatus(request.auth.uid, request.resource.data.accountStatus)
@@ -1776,19 +1960,27 @@ service cloud.firestore {
             || (
               (
                 (
-                  !(request.resource.data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO'])
+                  request.resource.data.get('messageType', 'TEXT') == 'LOCATION'
                   && (
-                    !('mediaUrl' in request.resource.data)
-                    || request.resource.data.mediaUrl == null
-                    || request.resource.data.mediaUrl == ''
-                    || (
-                      request.resource.data.get('messageType', 'TEXT') == 'LOCATION'
-                      && request.resource.data.mediaUrl is string
-                      && request.resource.data.mediaUrl.matches('^https://(maps[.]google[.]com|www[.]google[.]com/maps)/.*')
-                    )
+                    request.resource.data.get('mediaUrl', '') in ['', null]
+                    || isValidLocationUrl(request.resource.data.mediaUrl)
                   )
                 )
-                || isMediaAllowedBySystem()
+                || (
+                  request.resource.data.get('messageType', 'TEXT') == 'STICKER'
+                  && 'mediaUrl' in request.resource.data
+                  && isValidStickerUrl(request.resource.data.mediaUrl)
+                )
+                || (
+                  request.resource.data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO']
+                  && isMediaAllowedBySystem()
+                  && 'mediaUrl' in request.resource.data
+                  && isValidSupabaseChatMediaOrFileUrl(request.resource.data.mediaUrl)
+                )
+                || (
+                  !(request.resource.data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'STICKER'])
+                  && request.resource.data.get('mediaUrl', '') in ['', null]
+                )
               )
               && (
                 (
@@ -2203,7 +2395,7 @@ service cloud.firestore {
         && data.name.trim().size() >= 1
         && data.name.size() <= 100
         && isValidOptionalString(data, 'description', 1000)
-        && isValidOptionalHttpsUrl(data, 'photoUrl', 1000)
+        && isValidOptionalPhotoUrl(data, 'photoUrl')
         && isValidUidString(data.ownerId)
         && data.privacy is string
         && data.privacy in ['PUBLIC', 'PRIVATE', 'SECRET', 'INVITE_ONLY']
@@ -2243,7 +2435,7 @@ service cloud.firestore {
         && data.userId is string
         && data.userId == memberId
         && isValidOptionalString(data, 'displayName', 100)
-        && isValidOptionalHttpsUrl(data, 'photoUrl', 1000)
+        && isValidOptionalPhotoUrl(data, 'photoUrl')
         && isValidGroupRole(data.role)
         && data.status is string
         && data.status in ['ACTIVE', 'LEFT', 'REMOVED', 'BANNED']
@@ -2276,7 +2468,27 @@ service cloud.firestore {
         && isValidUidString(data.senderId)
         && isValidOptionalString(data, 'senderName', 100)
         && data.messageType is string
-        && data.messageType in ['TEXT', 'IMAGE', 'AUDIO', 'VOICE', 'VIDEO', 'FILE', 'LOCATION', 'POLL', 'EVENT', 'ANNOUNCEMENT', 'SYSTEM']
+        && data.messageType in ['TEXT', 'IMAGE', 'AUDIO', 'VOICE', 'VIDEO', 'FILE', 'LOCATION', 'STICKER', 'POLL', 'EVENT', 'ANNOUNCEMENT', 'SYSTEM']
+        && (
+          data.messageType != 'STICKER'
+          || (data.get('deletedForEveryone', false) == true && data.get('mediaUrl', '') in ['', null])
+          || ('mediaUrl' in data && isValidStickerUrl(data.mediaUrl))
+        )
+        && (
+          !(data.messageType in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO'])
+          || (data.get('deletedForEveryone', false) == true && data.get('mediaUrl', '') in ['', null])
+          || data.get('mediaUrl', '') in ['', null]
+          || isValidSupabaseChatMediaOrFileUrl(data.mediaUrl)
+        )
+        && (
+          data.messageType != 'LOCATION'
+          || data.get('mediaUrl', '') in ['', null]
+          || isValidLocationUrl(data.mediaUrl)
+        )
+        && (
+          data.messageType in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'STICKER']
+          || data.get('mediaUrl', '') in ['', null]
+        )
         && data.text is string
         && data.text.size() <= 4000
         && isValidOptionalHttpsUrl(data, 'mediaUrl', 2000)
@@ -2494,7 +2706,7 @@ service cloud.firestore {
         && hasRequiredFields(['userId', 'createdAtMs'])
         && isValidUidString(data.userId)
         && isValidOptionalString(data, 'displayName', 100)
-        && isValidOptionalHttpsUrl(data, 'photoUrl', 1000)
+        && isValidOptionalPhotoUrl(data, 'photoUrl')
         && (!('status' in data) || (data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED']))
         && isValidOptionalString(data, 'message', 500)
         && isValidOptionalNullableString(data, 'reviewedBy', 128)
@@ -2575,12 +2787,14 @@ service cloud.firestore {
             resource.data.get('deleted', false) != true
             && (
               (
-                isGroupOwnerRole(groupId)
+                isApprovedUser()
+                && resource.data.get('ownerId', '') == request.auth.uid
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'updatedAt'])
                 && request.resource.data.get('deleted', false) == true
               )
               || (
-                isGroupOwnerRole(groupId)
+                isApprovedUser()
+                && resource.data.get('ownerId', '') == request.auth.uid
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerId', 'updatedAt'])
                 && request.resource.data.ownerId in resource.data.memberIds
                 && request.resource.data.ownerId != request.auth.uid
@@ -2820,19 +3034,27 @@ service cloud.firestore {
               && hasGroupMessagePermission(groupId, get(/databases/$(database)/documents/groups/$(groupId)).data.get('messagePermission', 'EVERYONE'))
               && (
                 (
-                  !(request.resource.data.messageType in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO'])
+                  request.resource.data.messageType == 'LOCATION'
                   && (
-                    !('mediaUrl' in request.resource.data)
-                    || request.resource.data.mediaUrl == null
-                    || request.resource.data.mediaUrl == ''
-                    || (
-                      request.resource.data.messageType == 'LOCATION'
-                      && request.resource.data.mediaUrl is string
-                      && request.resource.data.mediaUrl.matches('^https://(maps[.]google[.]com|www[.]google[.]com/maps)/.*')
-                    )
+                    request.resource.data.get('mediaUrl', '') in ['', null]
+                    || isValidLocationUrl(request.resource.data.mediaUrl)
                   )
                 )
-                || isMediaAllowedBySystem()
+                || (
+                  request.resource.data.messageType == 'STICKER'
+                  && 'mediaUrl' in request.resource.data
+                  && isValidStickerUrl(request.resource.data.mediaUrl)
+                )
+                || (
+                  request.resource.data.messageType in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO']
+                  && isMediaAllowedBySystem()
+                  && 'mediaUrl' in request.resource.data
+                  && isValidSupabaseChatMediaOrFileUrl(request.resource.data.mediaUrl)
+                )
+                || (
+                  !(request.resource.data.messageType in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'STICKER'])
+                  && request.resource.data.get('mediaUrl', '') in ['', null]
+                )
               )
               && (
                 (
@@ -2892,13 +3114,33 @@ service cloud.firestore {
                       isMessagingAllowedBySystem()
                       && (
                         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mediaUrl'])
-                        || request.resource.data.get('mediaUrl', '') in ['', null]
                         || (
                           request.resource.data.get('messageType', 'TEXT') == 'LOCATION'
-                          && request.resource.data.get('mediaUrl', '') is string
-                          && request.resource.data.mediaUrl.matches('^https://(maps[.]google[.]com|www[.]google[.]com/maps)/.*')
+                          && (
+                            request.resource.data.get('mediaUrl', '') == resource.data.get('mediaUrl', '')
+                            || (
+                              isLiveLocationAllowedBySystem()
+                              && (
+                                request.resource.data.get('mediaUrl', '') in ['', null]
+                                || isValidLocationUrl(request.resource.data.mediaUrl)
+                              )
+                            )
+                          )
                         )
-                        || isMediaAllowedBySystem()
+                        || (
+                          request.resource.data.get('messageType', 'TEXT') == 'STICKER'
+                          && isValidStickerUrl(request.resource.data.get('mediaUrl', ''))
+                        )
+                        || (
+                          request.resource.data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO']
+                          && isMediaAllowedBySystem()
+                          && 'mediaUrl' in request.resource.data
+                          && isValidSupabaseChatMediaOrFileUrl(request.resource.data.mediaUrl)
+                        )
+                        || (
+                          !(request.resource.data.get('messageType', 'TEXT') in ['IMAGE', 'FILE', 'AUDIO', 'VOICE', 'VIDEO', 'LOCATION', 'STICKER'])
+                          && request.resource.data.get('mediaUrl', '') in ['', null]
+                        )
                       )
                     )
                   )
@@ -3167,7 +3409,19 @@ service cloud.firestore {
         && isValidOptionalString(data, 'calleeName', 100)
         && data.isVideo is bool
         && isValidOptionalString(data, 'engine', 32)
-        && isValidOptionalHttpsUrl(data, 'roomUrl', 500)
+        && (
+          data.get('roomUrl', '') in ['', null]
+          || (
+            isValidHttpsUrl(data.roomUrl, 500)
+            && (
+              data.roomUrl.matches('^https://meet\\.ffmuc\\.net/CodeBihin_[A-Za-z0-9_-]{4,64}$')
+              || (
+                data.roomUrl.matches("^https://vdo\\.ninja/\\?room=cb_[A-Za-z0-9_-]{4,64}(&autostart)?(&cleanoutput)?(&label=(%[0-9A-Fa-f]{2}|[A-Za-z0-9._+*~()'!-]){1,220})?(&meshcast=0)?(&noap=0)?(&(quality=1&fps=24|novideo&ad=1))?$")
+                && !data.roomUrl.matches('(?s).*&label=[^&]*(%2[eE]%2[eE]|%00|%0[aAdD]).*')
+              )
+            )
+          )
+        )
         && data.status is string
         && data.status in ['RINGING', 'CONNECTED', 'ENDED', 'REJECTED', 'MISSED', 'CANCELLED', 'BUSY']
         && (!('offer' in data) || data.offer == null || isValidSdpMap(data.offer))
@@ -3343,7 +3597,15 @@ service cloud.firestore {
           && !data.objectPath.matches('^/.*')
           && !data.objectPath.matches('(?s).*([.][.]|%2[eE]|%252[eE]|%2525|%2[fF]|%252[fF]|%5[cC]|%255[cC]|%00|%0[aAdD]|//|[\\\\]|[\r\n]).*')
         ))
-        && isValidHttpsUrl(data.publicUrl, 2000)
+        && (
+          isValidSupabaseChatMediaOrFileUrl(data.publicUrl)
+          || (
+            data.get('supabaseBucket', '') == 'profile-pics'
+            && isValidHttpsUrl(data.publicUrl, 2000)
+            && data.publicUrl.matches('^https://wfjwiezwzidjuggetowf\\.supabase\\.co/storage/v1/object/public/profile-pics/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+            && !data.publicUrl.matches('(?s).*[.][.].*')
+          )
+        )
         && isValidOptionalString(data, 'mimeType', 128)
         && (!('sizeBytes' in data) || (data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 1073741824))
         && isValidRecentEpochMs(data.createdAtMs);
@@ -3518,6 +3780,12 @@ service cloud.firestore {
     // Author-private statuses/{statusId} + per-viewer statusInbox/{viewerUid}/items/{statusId}
     // + private viewers/{viewerUid} read receipts. Zero cross-user audience-graph leaks.
     // ===============================================================
+    function isValidStatusMediaUrl(url) {
+      return isValidHttpsUrl(url, 2000)
+        && url.matches('^https://wfjwiezwzidjuggetowf\\.supabase\\.co/storage/v1/object/public/chat-media/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+        && !url.matches('(?s).*[.][.].*');
+    }
+
     function isValidStatus(data) {
       return hasOnlyAllowedFields([
           'uid',
@@ -3537,22 +3805,30 @@ service cloud.firestore {
         && isValidUidString(data.uid)
         && isValidOptionalString(data, 'displayName', 100)
         && data.type is string
-        && data.type in ['TEXT', 'IMAGE']
+        && data.type in ['TEXT', 'IMAGE', 'VIDEO']
         && isValidOptionalString(data, 'text', 500)
         && isValidOptionalString(data, 'bgColor', 120)
         && isValidOptionalHttpsUrl(data, 'mediaUrl', 2000)
         && isValidOptionalString(data, 'musicTitle', 200)
         && isValidOptionalString(data, 'musicArtist', 200)
-        && isValidOptionalHttpsUrl(data, 'musicUrl', 2000)
+        && (
+          data.get('musicUrl', '') in ['', null]
+          || (
+            isValidHttpsUrl(data.musicUrl, 2000)
+            && data.musicUrl.matches('^https://audio-ssl\\.itunes\\.apple\\.com/[^\\s]+$')
+            && !data.musicUrl.matches('(?s).*[.][.].*')
+            && !data.musicUrl.matches('(?s).*(%2[eE]|%252[eE]|%2[fF]|%5[cC]|[\\\\]).*')
+          )
+        )
         && (!('deleted' in data) || data.deleted is bool)
         && isValidRecentEpochMs(data.createdAtMs)
         && data.expiresAtMs is int
         && data.expiresAtMs > data.createdAtMs
         && data.expiresAtMs <= data.createdAtMs + 86400000
-        && data.expiresAtMs <= request.time.toMillis() + 86400000
+        && data.expiresAtMs <= request.time.toMillis() + 86400000 + 300000
         && (
-          (data.type == 'TEXT' && 'text' in data && data.text is string && data.text.trim().size() >= 1)
-          || (data.type == 'IMAGE' && 'mediaUrl' in data && isValidHttpsUrl(data.mediaUrl, 2000))
+          (data.type == 'TEXT' && 'text' in data && data.text is string && data.text.trim().size() >= 1 && data.get('mediaUrl', '') in ['', null])
+          || (data.type in ['IMAGE', 'VIDEO'] && 'mediaUrl' in data && isValidStatusMediaUrl(data.mediaUrl))
         );
     }
 
@@ -3571,7 +3847,7 @@ service cloud.firestore {
             isMessagingAllowedBySystem()
             && (
               (
-                request.resource.data.type != 'IMAGE'
+                !(request.resource.data.type in ['IMAGE', 'VIDEO'])
                 && request.resource.data.get('mediaUrl', '') in ['', null]
                 && request.resource.data.get('musicUrl', '') in ['', null]
               )
@@ -3639,7 +3915,7 @@ service cloud.firestore {
         && !isBlockedOrRestricted(request.auth.uid, viewerUid)
         && (
           (
-            request.resource.data.type != 'IMAGE'
+            !(request.resource.data.type in ['IMAGE', 'VIDEO'])
             && request.resource.data.get('mediaUrl', '') in ['', null]
             && request.resource.data.get('musicUrl', '') in ['', null]
           )
